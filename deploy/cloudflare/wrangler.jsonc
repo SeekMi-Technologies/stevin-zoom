@@ -1,0 +1,17 @@
+{
+  "name": "stevin-zoom",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-26",
+  "workers_dev": true,
+  "routes": [{ "pattern": "stevinzoom.stevinhq.com", "custom_domain": true }],
+  // No invocation logs: they record the request URL, and a transcript link carries its token.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // The image holds the Zoom SDK, so it is built from a local `stevin-zoom` image and
+  // pushed to this account's private registry; see README.
+  "containers": [{ "class_name": "Zoom", "image": "./Dockerfile", "instance_type": "standard-1", "max_instances": 1 }],
+  "r2_buckets": [{ "binding": "MEETINGS", "bucket_name": "stevin-zoom-meetings" }],
+  "durable_objects": { "bindings": [{ "class_name": "Zoom", "name": "ZOOM" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Zoom"] }]
+  // Secrets (wrangler secret put): ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET, ELEVENLABS_API_KEY,
+  // ZOOM_HOOK_KEY_NOTES, ZOOM_MCP_TOKEN.
+}
