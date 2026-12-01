@@ -27,6 +27,8 @@ class Config:
     openai_key_env: str = "OPENAI_API_KEY"
     transcribe_model: str = "gpt-live-transcribe"
     languages: tuple[str, ...] = ()
+    # Names and terms the transcription should spell correctly; the bot name is always added.
+    keywords: tuple[str, ...] = ()
     # The automation renders a trigger payload into its prompt up to 64,000 characters;
     # the transcript gets what is left after the meeting metadata.
     transcript_max_chars: int = 56_000
@@ -48,7 +50,7 @@ def load(path: Path) -> Config:
     known = set(Config.__dataclass_fields__) - {"subscriptions"}
     if unknown := set(raw) - known:
         raise ValueError(f"unknown config keys: {sorted(unknown)}")
-    for key in ("languages", "bot_command"):
+    for key in ("languages", "keywords", "bot_command"):
         if key in raw:
             raw[key] = tuple(raw[key])
     if "data_dir" in raw:

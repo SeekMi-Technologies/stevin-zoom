@@ -30,8 +30,16 @@ class Turn:
 
 
 class SpeakerTranscriber:
-    def __init__(self, key: str, model: str, languages: tuple[str, ...], source_rate: int):
+    def __init__(
+        self,
+        key: str,
+        model: str,
+        languages: tuple[str, ...],
+        source_rate: int,
+        keywords: tuple[str, ...] = (),
+    ):
         self._key, self._model, self._languages = key, model, languages
+        self._keywords = keywords
         self._source_rate = source_rate
         self._state = None
         self._socket = None
@@ -48,6 +56,8 @@ class SpeakerTranscriber:
         transcription: dict = {"model": self._model}
         if self._languages:
             transcription["languages"] = list(self._languages)
+        if self._keywords:
+            transcription["keywords"] = list(self._keywords)
         await self._send(
             {
                 "type": "session.update",

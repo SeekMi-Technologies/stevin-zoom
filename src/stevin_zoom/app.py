@@ -44,7 +44,11 @@ async def record(settings: config.Config, join_url: str) -> int:
     meeting = Meeting(
         Transcript(directory),
         lambda: SpeakerTranscriber(
-            key, settings.transcribe_model, settings.languages, ZOOM_SAMPLE_RATE
+            key,
+            settings.transcribe_model,
+            settings.languages,
+            ZOOM_SAMPLE_RATE,
+            (settings.bot_name, *settings.keywords),
         ),
         sample_rate=ZOOM_SAMPLE_RATE,
     )
