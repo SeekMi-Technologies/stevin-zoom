@@ -10,33 +10,26 @@ from stevin_zoom.transcript import TRUNCATION_NOTE, Transcript, fit
 
 
 class FakeTranscriber:
-    """Stands in for the realtime connection: 'transcribes' a turn as its byte count."""
+    """Stands in for the realtime connection: every 100 bytes heard is one turn."""
 
-    def __init__(self):
-        self.turn, self.heard = None, 0
-
-    async def start(self, turn):
-        self.turn, self.heard = turn, 0
+    def __init__(self, on_turn):
+        self.on_turn = on_turn
 
     async def audio(self, pcm):
-        self.heard += len(pcm)
-
-    async def stop(self):
-        if self.turn:
-            turn, self.turn = self.turn, None
-            turn.on_final(f"{self.heard} bytes" if self.heard else "")
+        if len(pcm) >= 100:
+            self.on_turn().on_final(f"{len(pcm)} bytes")
 
     async def close(self):
-        await self.stop()
+        pass
 
 
 def make_meeting(tmp_path):
     now = [0.0]
-    meeting = Meeting(Transcript(tmp_path), FakeTranscriber, sample_rate=1000, clock=lambda: now[0])
+    meeting = Meeting(Transcript(tmp_path), FakeTranscriber, clock=lambda: now[0])
     return meeting, now
 
 
-def test_turns_follow_zoom_active_speakers(tmp_path):
+def test_turns_carry_the_zoom_participant_name(tmp_path):
     async def run():
         meeting, now = make_meeting(tmp_path)
         await meeting.on_event(
@@ -46,76 +39,47 @@ def test_turns_follow_zoom_active_speakers(tmp_path):
             }
         )
         now[0] = 10
-        await meeting.on_audio(1, b"x" * 500)  # arrives before Zoom reports the speaker
-        await meeting.on_event({"type": "active_speakers", "ids": [1]})
-        await meeting.on_audio(1, b"x" * 300)
-        await meeting.on_audio(2, b"x" * 100)  # Alice is not an active speaker: not a turn
+        await meeting.on_audio(1, b"x" * 800)
+        await meeting.on_audio(2, b"x" * 10)  # background noise: the service reports no turn
         now[0] = 15
         await meeting.on_event({"type": "chat", "sender": "Alice", "text": "链接发一下"})
         now[0] = 20
-        await meeting.on_event({"type": "active_speakers", "ids": [2]})  # Yuandong stopped
-        await meeting.on_audio(2, b"x" * 40)
+        await meeting.on_audio(2, b"x" * 140)
         await meeting.close()
         return meeting
 
     meeting = asyncio.run(run())
     assert meeting.transcript.render().split("\n") == [
-        "[00:00:09] Yuandong: 800 bytes",  # pre-roll kept, start moved back by its length
+        "[00:00:10] Yuandong: 800 bytes",
         "[00:00:15] (chat) Alice: 链接发一下",
-        "[00:00:19] Alice: 140 bytes",
+        "[00:00:20] Alice: 140 bytes",
     ]
     saved = (tmp_path / "transcript.md").read_text()
     assert saved == meeting.transcript.render() + "\n"
     assert len((tmp_path / "transcript.jsonl").read_text().splitlines()) == 3
 
 
-def test_silent_turn_leaves_no_entry(tmp_path):
-    async def run():
-        meeting, _ = make_meeting(tmp_path)
-        await meeting.on_event({"type": "active_speakers", "ids": [7]})
-        await meeting.close()
-        return meeting
-
-    assert asyncio.run(run()).transcript.render() == ""
-
-
-def test_transcriber_matches_final_text_to_its_turn():
-    sent = []
-
-    async def run():
-        transcriber = SpeakerTranscriber("key", "gpt-live-transcribe", (), 24_000)
-        transcriber._socket = object()
-
-        async def send(event):
-            sent.append(event["type"])
-
-        transcriber._send = send
-        finals, partials = [], []
-        for label in ("first", "second"):
-            await transcriber.start(
-                Turn(partials.append, lambda t, label=label: finals.append((label, t)))
-            )
-            await transcriber.audio(b"\0" * 9600)
-            await transcriber.stop()
-        transcriber.handle({"type": "input_audio_buffer.committed", "item_id": "a"})
-        transcriber.handle({"type": "input_audio_buffer.committed", "item_id": "b"})
-        delta = "conversation.item.input_audio_transcription.delta"
-        done = "conversation.item.input_audio_transcription.completed"
-        transcriber.handle({"type": delta, "item_id": "b", "delta": "wor"})
-        # Completion order across turns is not guaranteed.
-        transcriber.handle({"type": done, "item_id": "b", "transcript": "world"})
-        transcriber.handle({"type": done, "item_id": "a", "transcript": "hello"})
-        # Too short to commit: cleared, and the turn ends empty.
-        await transcriber.start(Turn(partials.append, lambda t: finals.append(("short", t))))
-        await transcriber.audio(b"\0" * 100)
-        await transcriber.stop()
-        return finals, partials
-
-    finals, partials = asyncio.run(run())
-    assert finals == [("second", "world"), ("first", "hello"), ("short", "")]
-    assert partials == ["wor"]
-    assert sent.count("input_audio_buffer.commit") == 2
-    assert sent[-1] == "input_audio_buffer.clear"
+def test_transcriber_turns_follow_the_service_commits():
+    finals, partials = [], []
+    transcriber = SpeakerTranscriber(
+        "key",
+        "scribe_v3_live",
+        ("zh", "en"),
+        32_000,
+        ("Stevin",),
+        lambda: Turn(partials.append, finals.append),
+    )
+    assert "commit_strategy=turn_prediction" in transcriber._url()
+    assert "keyterms=Stevin" in transcriber._url()
+    transcriber.handle({"message_type": "session_started"})
+    transcriber.handle({"message_type": "partial_transcript", "text": ""})
+    transcriber.handle({"message_type": "partial_transcript", "text": "Stevin 帮"})
+    transcriber.handle({"message_type": "partial_transcript", "text": "Stevin 帮我建"})
+    transcriber.handle({"message_type": "committed_transcript", "text": "Stevin 帮我建个 issue。"})
+    transcriber.handle({"message_type": "committed_transcript", "text": ""})  # silence
+    transcriber.handle({"message_type": "committed_transcript", "text": "好的。"})  # no partial
+    assert partials == ["Stevin 帮", "Stevin 帮我建"]
+    assert finals == ["Stevin 帮我建个 issue。", "好的。"]
 
 
 def test_fit_cuts_on_lines():

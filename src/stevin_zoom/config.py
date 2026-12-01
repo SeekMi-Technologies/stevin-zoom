@@ -24,8 +24,8 @@ class Config:
     bot_name: str = "Stevin"
     data_dir: Path = Path("data")
     recording_notice: str = "Stevin 正在记录本次会议"
-    openai_key_env: str = "OPENAI_API_KEY"
-    transcribe_model: str = "gpt-live-transcribe"
+    transcribe_key_env: str = "ELEVENLABS_API_KEY"
+    transcribe_model: str = "scribe_v3_live"
     languages: tuple[str, ...] = ()
     # Names and terms the transcription should spell correctly; the bot name is always added.
     keywords: tuple[str, ...] = ()

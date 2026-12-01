@@ -12,7 +12,7 @@
 
 | 环节 | 做法 |
 |---|---|
-| 记录 | `gpt-live-transcribe`。Zoom 按人给单独音频，每人一条转写连接，文字自带名字 |
+| 记录 | ElevenLabs `scribe_v3_live`。Zoom 按人给单独音频，每人一条转写连接，文字自带名字；一段在哪结束由转写服务判断（Zoom 不通知「停了」） |
 | 触发 | 一次发言结束后这段文字里有 bot 名字，或聊天框里 @ 它 |
 | 干活 | 把 transcript 带满到上限 POST 给 automation，harness 自己判断该做什么 |
 | 回复 | harness 用 MCP 的 `send_chat` 回聊天框；会后总结发 Slack |
@@ -96,7 +96,7 @@ harness 用 `read_transcript` 读其余部分。
 ## 7. 接入 UX
 
 **管理员，一次性**
-1. hl-ops 里给 org 加 sidecar 容器，填 Zoom 和 OpenAI 凭证。
+1. hl-ops 里给 org 加 sidecar 容器，填 Zoom 和 ElevenLabs 凭证。
 2. 在 MCPs 页面装 custom MCP：填 sidecar 的 URL 和 token。
 3. 装 `meeting-notes` skill。
 4. 建 automation「会后总结」：trigger 选 custom webhook；goal 写「按 `meeting-notes` skill 处理这场会议，发到 #某群」。

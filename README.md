@@ -27,7 +27,7 @@ app → Features → Embed → Meeting SDK) and unpack it into `bot/lib/zoomsdk/
 cp config.example.toml config.toml   # fill in the automation URL
 docker build -t stevin-zoom .
 docker run --rm -v "$PWD/config.toml:/app/config.toml" -v "$PWD/data:/app/data" \
-  -e ZOOM_CLIENT_ID -e ZOOM_CLIENT_SECRET -e OPENAI_API_KEY -e ZOOM_HOOK_KEY_NOTES \
+  -e ZOOM_CLIENT_ID -e ZOOM_CLIENT_SECRET -e ELEVENLABS_API_KEY -e ZOOM_HOOK_KEY_NOTES \
   stevin-zoom join '<zoom join url>'
 ```
 

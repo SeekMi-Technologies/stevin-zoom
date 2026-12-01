@@ -40,17 +40,17 @@ def ended_payload(meeting: Meeting, run_id: str, limit: int) -> dict:
 async def record(settings: config.Config, join_url: str) -> int:
     run_id = uuid.uuid4().hex[:12]
     directory = settings.data_dir / "meetings" / run_id
-    key = os.environ[settings.openai_key_env]
+    key = os.environ[settings.transcribe_key_env]
     meeting = Meeting(
         Transcript(directory),
-        lambda: SpeakerTranscriber(
+        lambda on_turn: SpeakerTranscriber(
             key,
             settings.transcribe_model,
             settings.languages,
             ZOOM_SAMPLE_RATE,
             (settings.bot_name, *settings.keywords),
+            on_turn,
         ),
-        sample_rate=ZOOM_SAMPLE_RATE,
     )
     left = asyncio.Event()
     socket_path = directory / "bot.sock"
@@ -106,9 +106,13 @@ async def record(settings: config.Config, join_url: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="stevin-zoom")
     parser.add_argument("--config", type=Path, default=Path("config.toml"))
+    parser.add_argument("--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     join = commands.add_parser("join", help="join a meeting and record it until it ends")
     join.add_argument("url")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(name)s %(message)s",
+    )
     raise SystemExit(asyncio.run(record(config.load(args.config), args.url)))
