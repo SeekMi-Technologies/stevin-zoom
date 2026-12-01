@@ -1,0 +1,29 @@
+[project]
+name = "stevin-zoom"
+version = "0.1.0"
+description = "Zoom meeting sidecar for Stevin"
+requires-python = ">=3.12,<3.13"
+dependencies = ["httpx==0.28.1", "websockets==15.0.1"]
+
+[project.optional-dependencies]
+dev = ["pytest==8.4.2", "ruff==0.13.3"]
+
+[project.scripts]
+stevin-zoom = "stevin_zoom.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stevin_zoom"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
