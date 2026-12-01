@@ -165,7 +165,7 @@ def test_botlink_frames_round_trip():
 
 
 class FakeRecording:
-    def __init__(self, settings, url):
+    def __init__(self, settings, url, links=False):
         self.run_id, self.url = "0123456789ab", "https://zoom.example/t/0123456789ab/tok"
         self.directory = settings.data_dir / "meetings" / self.run_id
         self.meeting = Meeting(Transcript(self.directory), FakeTranscriber)

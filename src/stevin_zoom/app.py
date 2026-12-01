@@ -46,12 +46,13 @@ def ended_payload(meeting: Meeting, run_id: str, limit: int, url: str = "") -> d
 class Recording:
     """One meeting, from starting the bot to telling the automations it ended."""
 
-    def __init__(self, settings: config.Config, join_url: str):
+    def __init__(self, settings: config.Config, join_url: str, links: bool = False):
+        """`links`: only `serve` runs the web server that transcript links point at."""
         self.settings, self.join_url = settings, join_url
         self.run_id = uuid.uuid4().hex[:12]
         self.directory = settings.data_dir / "meetings" / self.run_id
         self.token = secrets.token_urlsafe(24)
-        self.url = transcript_url(settings, self.run_id, self.token)
+        self.url = transcript_url(settings, self.run_id, self.token) if links else ""
         key = os.environ[settings.transcribe_key_env]
         self.meeting = Meeting(
             Transcript(self.directory),

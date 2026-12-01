@@ -53,9 +53,13 @@ class Sidecar:
     def _resolve(self, run_id: str) -> str:
         if run_id:
             return run_id
-        if self.current is None:
-            raise ValueError("no meeting has been joined yet; pass a run_id from list_meetings")
-        return self.current.run_id
+        live = self._live()
+        if live:
+            return live.run_id
+        recorded = self.list_meetings(1)
+        if not recorded:
+            raise ValueError("no meeting has been recorded yet")
+        return recorded[0]["run_id"]
 
     def text(self, run_id: str) -> str | None:
         live = self._live()
@@ -84,7 +88,7 @@ class Sidecar:
     async def join(self, url: str) -> dict:
         if self._live():
             return {"error": "already in a meeting; leave it first", **self.status()}
-        recording = self.current = self._make(self.settings, url)
+        recording = self.current = self._make(self.settings, url, links=True)
         self._task = asyncio.create_task(recording.run())
         waits = [asyncio.create_task(e.wait()) for e in (recording.joined, recording.left)]
         await asyncio.wait(waits, timeout=JOIN_TIMEOUT, return_when="FIRST_COMPLETED")
@@ -119,8 +123,9 @@ class Sidecar:
         rest = "\n".join(lines[max(start_line, 1) - 1 :])
         chunk, truncated = fit(rest, max_chars)
         shown = chunk.count("\n") + (0 if truncated else 1) if chunk else 0
-        if truncated and shown == 0:  # one turn longer than the whole budget
-            chunk, shown = rest.split("\n", 1)[0][:max_chars], 1
+        if truncated and shown == 0:  # one turn longer than the budget: never cut inside it
+            chunk, shown = rest.split("\n", 1)[0], 1
+            truncated = "\n" in rest
         return {
             "run_id": run_id,
             "total_lines": len(lines),
@@ -241,6 +246,15 @@ def build(sidecar: Sidecar, token: str):
     expected = f"Bearer {token}".encode()
 
     async def guarded(scope, receive, send):
+        if scope["type"] == "lifespan":
+            # uvicorn re-raises the stop signal once it returns, so the meeting has to be
+            # ended here, while the server is still shutting down.
+            async def ending(message):
+                if message["type"] == "lifespan.shutdown.complete":
+                    await sidecar.leave()
+                await send(message)
+
+            return await app(scope, receive, ending)
         if scope["type"] == "http" and scope["path"].startswith("/mcp"):
             given = dict(scope["headers"]).get(b"authorization", b"")
             if not secrets.compare_digest(given, expected):
@@ -257,12 +271,8 @@ def serve(settings: config.Config) -> int:
         raise SystemExit(f"{settings.mcp_token_env} must be at least 24 characters")
     sidecar = Sidecar(settings)
     server = uvicorn.Server(
-        uvicorn.Config(build(sidecar, token), host="0.0.0.0", port=settings.port)
+        # No access log: transcript links carry their token in the path.
+        uvicorn.Config(build(sidecar, token), host="0.0.0.0", port=settings.port, access_log=False)
     )
-
-    async def run() -> None:
-        await server.serve()
-        await sidecar.leave()  # stopping mid-meeting still ends it properly
-
-    asyncio.run(run())
+    asyncio.run(server.serve())
     return 0
