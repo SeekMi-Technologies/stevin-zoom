@@ -1,5 +1,6 @@
 #include <csignal>
 #include <glib.h>
+#include <glib-unix.h>
 #include "Config.h"
 #include "Zoom.h"
 
@@ -16,12 +17,12 @@ void onExit() {
 }
 
 /**
- * Callback fired when a signal is trapped
- * @param signal type of signal
+ * Stop requests are handled on the event loop, never inside a signal handler,
+ * because the SDK cleanup in onExit is not async-signal-safe.
  */
-void onSignal(int signal) {
-    onExit();
-    _Exit(signal);
+gboolean onSignal(gpointer) {
+    exit(0);
+    return G_SOURCE_REMOVE;
 }
 
 
@@ -44,8 +45,8 @@ SDKError run(int argc, char** argv) {
     SDKError err{SDKERR_SUCCESS};
     auto* zoom = &Zoom::getInstance();
 
-    signal(SIGINT, onSignal);
-    signal(SIGTERM, onSignal);
+    g_unix_signal_add(SIGINT, onSignal, nullptr);
+    g_unix_signal_add(SIGTERM, onSignal, nullptr);
 
     atexit(onExit);
 

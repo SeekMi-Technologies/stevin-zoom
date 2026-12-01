@@ -109,11 +109,6 @@ SDKError Zoom::join() {
         return err;
     }
 
-    if (password.empty()) {
-        Log::error("Meeting Password cannot be blank");
-        return err;
-    }
-
     if (displayName.empty()) {
         Log::error("Display Name cannot be blank");
         return err;

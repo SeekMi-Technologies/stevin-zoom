@@ -121,10 +121,17 @@ class Recording:
         if bot.returncode is None:
             bot.terminate()
         await exited
-        self.left.set()
+        try:  # the bot's last frames may still be in the socket
+            await asyncio.wait_for(self.left.wait(), 5)
+        except TimeoutError:
+            log.warning("bot link did not drain")
+            self.left.set()
         server.close()
         await meeting.close()
         socket_path.unlink(missing_ok=True)
+        if not self.joined.is_set():
+            log.error("the bot never joined %s; nothing recorded", directory)
+            return False
 
         payload = ended_payload(meeting, self.run_id, settings.transcript_max_chars, self.url)
         (directory / "meeting_ended.json").write_text(
