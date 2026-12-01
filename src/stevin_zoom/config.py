@@ -1,0 +1,56 @@
+"""Sidecar configuration: one TOML file per org. Secrets are named by env var, never inlined."""
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+EVENTS = ("meeting_ended",)
+
+
+@dataclass(frozen=True)
+class Subscription:
+    event: str
+    url: str
+    key_env: str
+
+    @property
+    def key(self) -> str:
+        return os.environ[self.key_env]
+
+
+@dataclass(frozen=True)
+class Config:
+    bot_name: str = "Stevin"
+    data_dir: Path = Path("data")
+    recording_notice: str = "Stevin 正在记录本次会议"
+    openai_key_env: str = "OPENAI_API_KEY"
+    transcribe_model: str = "gpt-live-transcribe"
+    languages: tuple[str, ...] = ()
+    # The automation renders a trigger payload into its prompt up to 64,000 characters;
+    # the transcript gets what is left after the meeting metadata.
+    transcript_max_chars: int = 56_000
+    bot_command: tuple[str, ...] = ()
+    subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
+
+    def subscribers(self, event: str) -> list[Subscription]:
+        return [s for s in self.subscriptions if s.event == event]
+
+
+def load(path: Path) -> Config:
+    raw = tomllib.loads(path.read_text())
+    subscriptions = tuple(Subscription(**row) for row in raw.pop("subscriptions", []))
+    for row in subscriptions:
+        if row.event not in EVENTS:
+            raise ValueError(f"unknown event {row.event!r}; expected one of {EVENTS}")
+        if not row.url.startswith("https://"):
+            raise ValueError(f"subscription url must be https: {row.url!r}")
+    known = set(Config.__dataclass_fields__) - {"subscriptions"}
+    if unknown := set(raw) - known:
+        raise ValueError(f"unknown config keys: {sorted(unknown)}")
+    for key in ("languages", "bot_command"):
+        if key in raw:
+            raw[key] = tuple(raw[key])
+    if "data_dir" in raw:
+        raw["data_dir"] = Path(raw["data_dir"])
+    return Config(**raw, subscriptions=subscriptions)
