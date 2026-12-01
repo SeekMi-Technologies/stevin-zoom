@@ -5,6 +5,13 @@ languages = ["zh", "en"]
 # Command that starts the Zoom bot; the sidecar appends --join-url and --socket.
 bot_command = ["bot/build/zoomsdk"]
 
+# `serve` only: where the sidecar is reachable from outside. Transcript links use it, and the
+# MCP endpoint is <public_url>/mcp with the bearer token from the env var named below.
+public_url = "https://zoom.stevinbeta.stevin.app"
+mcp_token_env = "ZOOM_MCP_TOKEN"
+port = 8080
+link_days = 30
+
 # One row per automation that should run when a meeting ends. The URL and key come from
 # the automation's custom-webhook trigger; the key is read from the named env var.
 [[subscriptions]]

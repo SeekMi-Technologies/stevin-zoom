@@ -33,6 +33,12 @@ class Config:
     # the transcript gets what is left after the meeting metadata.
     transcript_max_chars: int = 56_000
     bot_command: tuple[str, ...] = ()
+    # `serve` only. `public_url` is where this sidecar is reachable from outside; transcript
+    # links are built from it, and its host is the one the MCP endpoint accepts.
+    public_url: str = ""
+    mcp_token_env: str = "ZOOM_MCP_TOKEN"
+    port: int = 8080
+    link_days: int = 30
     subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
 
     def subscribers(self, event: str) -> list[Subscription]:

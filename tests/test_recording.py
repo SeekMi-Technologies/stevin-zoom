@@ -164,6 +164,59 @@ def test_botlink_frames_round_trip():
     assert end is None
 
 
+class FakeRecording:
+    def __init__(self, settings, url, links=False):
+        self.run_id, self.url = "0123456789ab", "https://zoom.example/t/0123456789ab/tok"
+        self.directory = settings.data_dir / "meetings" / self.run_id
+        self.meeting = Meeting(Transcript(self.directory), FakeTranscriber)
+        (self.directory / "token").write_text("tok")
+        self.joined, self.left = asyncio.Event(), asyncio.Event()
+        self.sent = []
+
+    async def run(self):
+        self.joined.set()
+        await self.left.wait()
+        self.meeting.transcript.close()
+        return True
+
+    async def send_chat(self, text):
+        self.sent.append(text)
+        self.meeting.transcript.add_chat(1, "Stevin", text)
+        return True
+
+    async def leave(self):
+        self.left.set()
+
+
+def test_sidecar_tools_and_transcript_link(tmp_path):
+    from stevin_zoom.server import Sidecar
+
+    async def run():
+        sidecar = Sidecar(config.Config(data_dir=tmp_path), FakeRecording)
+        assert sidecar.status() == {"in_meeting": False}
+        assert (await sidecar.send_chat("hi"))["error"]
+        joined = await sidecar.join("https://zoom.us/j/1")
+        assert joined["in_meeting"] and joined["run_id"] == "0123456789ab"
+        assert "error" in await sidecar.join("https://zoom.us/j/2")  # one meeting at a time
+        await sidecar.current.meeting.on_audio(1, b"x" * 300)
+        assert await sidecar.send_chat("<b>在的</b>") == {"sent": True}
+        assert sidecar.read_chat("")["chat"] == ["[00:00:01] (chat) Stevin: <b>在的</b>"]
+        first = sidecar.read_transcript("", 1, 40)
+        assert first["total_lines"] == 2 and first["next_line"] == 2
+        rest = sidecar.read_transcript("", first["next_line"], 20000)
+        assert rest["next_line"] is None and "(chat) Stevin" in rest["text"]
+        live = sidecar.page("0123456789ab", "tok")
+        assert "refresh" in live and "&lt;b&gt;在的" in live
+        assert sidecar.page("0123456789ab", "wrong") is None
+        assert sidecar.page("../../etc", "tok") is None
+        assert (await sidecar.leave())["in_meeting"] is False
+        assert "refresh" not in sidecar.page("0123456789ab", "tok")
+        assert sidecar.read_transcript("0123456789ab", 1, 20000)["total_lines"] == 2
+        assert sidecar.read_transcript("ffffffffffff", 1, 100)["error"]
+
+    asyncio.run(run())
+
+
 def test_a_speaker_who_left_gives_up_the_transcription_connection(tmp_path):
     closed = []
 
