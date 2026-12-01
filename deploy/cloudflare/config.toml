@@ -1,6 +1,6 @@
 bot_name = "Stevin"
 data_dir = "/data"
-public_url = "https://stevin-zoom.zhangyuandongnb.workers.dev"
+public_url = "https://stevinzoom.stevinhq.com"
 bot_command = ["/app/bot/build/zoomsdk"]
 
 [[subscriptions]]

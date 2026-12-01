@@ -3,7 +3,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-26",
   "workers_dev": true,
-  "observability": { "enabled": true },
+  "routes": [{ "pattern": "stevinzoom.stevinhq.com", "custom_domain": true }],
+  // No invocation logs: they record the request URL, and a transcript link carries its token.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   // The image holds the Zoom SDK, so it is built from a local `stevin-zoom` image and
   // pushed to this account's private registry; see README.
   "containers": [{ "class_name": "Zoom", "image": "./Dockerfile", "instance_type": "standard-1", "max_instances": 1 }],
