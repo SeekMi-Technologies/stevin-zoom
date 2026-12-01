@@ -33,7 +33,8 @@ async function meetingStore(request: Request, env: Env) {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
   if (key) {
     const object = await env.MEETINGS.get(key);
-    return object ? new Response(object.body) : new Response("Not found", { status: 404 });
+    if (!object) return new Response("Not found", { status: 404 });
+    return new Response(object.body, { headers: { "Last-Modified": object.uploaded.toUTCString() } });
   }
   const keys: string[] = [];
   let cursor: string | undefined;
@@ -46,6 +47,7 @@ async function meetingStore(request: Request, env: Env) {
 }
 
 const LINK_DAYS = 30;
+const WAKE_MS = 240_000;
 
 function escapeHtml(text: string) {
   return text.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -97,6 +99,22 @@ export class Zoom extends Container<Env> {
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
     this.envVars = Object.fromEntries(SECRETS.map(name => [name, env[name]]));
+  }
+
+  // Waking takes about two minutes, far longer than the library waits by default; a
+  // request that arrives during it is held, not failed.
+  override async fetch(request: Request) {
+    if ((await this.getState()).status !== "healthy") {
+      try {
+        await this.startAndWaitForPorts({
+          ports: this.defaultPort,
+          cancellationOptions: { instanceGetTimeoutMS: WAKE_MS, portReadyTimeoutMS: WAKE_MS, abort: request.signal },
+        });
+      } catch (error) {
+        return new Response(`Container did not start: ${error}`, { status: 503 });
+      }
+    }
+    return super.fetch(request);
   }
 
   onStop(stop: { exitCode: number; reason: string }) {
