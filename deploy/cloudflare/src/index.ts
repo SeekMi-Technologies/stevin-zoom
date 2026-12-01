@@ -23,6 +23,7 @@ const SECRETS = [
 
 // The container's disk is wiped on every restart, so mirror.py keeps the meeting files in
 // R2 through this handler: `GET /` lists keys, `GET` and `PUT /<key>` read and write one.
+// A read carries the upload time, which the restored file takes as its own.
 async function meetingStore(request: Request, env: Env) {
   const key = decodeURIComponent(new URL(request.url).pathname.slice(1));
   if (request.method === "PUT") {
