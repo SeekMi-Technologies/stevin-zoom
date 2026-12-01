@@ -61,6 +61,8 @@ class Meeting:
             self.meeting_id = str(event.get("id", ""))
         elif kind == "participants":
             self.participants = {int(p["id"]): p["name"] for p in event["participants"]}
+            for user_id in self.speakers.keys() - self.participants.keys():
+                await self.speakers.pop(user_id).transcriber.close()
             for user_id, name in self.participants.items():
                 if name not in self.seen:
                     self.seen.append(name)

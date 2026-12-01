@@ -46,6 +46,7 @@ class SpeakerTranscriber:
         self._socket = None
         self._reader: asyncio.Task | None = None
         self._turn: Turn | None = None
+        self._commits = 0
 
     def _url(self) -> str:
         query: dict = {
@@ -97,6 +98,7 @@ class SpeakerTranscriber:
             self._turn.text = text
             self._turn.on_delta(text)
         elif kind.startswith("committed_transcript"):
+            self._commits += 1
             if text and self._turn is None:
                 self._turn = self._on_turn()
             self._finish(text)
@@ -114,13 +116,21 @@ class SpeakerTranscriber:
             self._finish(self._turn.text if self._turn else "")
             self._socket = None
 
-    async def close(self, timeout: float = 20.0) -> None:
+    async def close(self, timeout: float = 10.0) -> None:
         if self._socket is None:
             return
-        if self._turn is not None:  # someone was mid-sentence when the meeting ended
+        # Audio already sent may not have produced any text yet, so always ask for what is left.
+        seen = self._commits
+        try:
             await self._chunk(b"", commit=True)
+        except websockets.ConnectionClosed:
+            pass
         deadline = asyncio.get_running_loop().time() + timeout
-        while self._turn is not None and asyncio.get_running_loop().time() < deadline:
+        while (
+            self._socket is not None
+            and self._commits == seen
+            and asyncio.get_running_loop().time() < deadline
+        ):
             await asyncio.sleep(0.1)
         if self._socket is not None:
             await self._socket.close()

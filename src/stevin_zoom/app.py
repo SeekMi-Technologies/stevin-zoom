@@ -53,6 +53,7 @@ async def record(settings: config.Config, join_url: str) -> int:
         ),
     )
     left = asyncio.Event()
+    joined = False
     socket_path = directory / "bot.sock"
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -65,6 +66,8 @@ async def record(settings: config.Config, join_url: str) -> int:
                 event = json.loads(payload)
                 log.info("bot event: %s", event.get("type"))
                 if event.get("type") == "joined":
+                    nonlocal joined
+                    joined = True
                     notice = {"type": "send_chat", "text": settings.recording_notice}
                     writer.write(botlink.encode_command(notice))
                     await writer.drain()
@@ -88,10 +91,17 @@ async def record(settings: config.Config, join_url: str) -> int:
     if bot.returncode is None:
         bot.terminate()
     await exited
+    try:  # the bot's last frames may still be in the socket
+        await asyncio.wait_for(left.wait(), 5)
+    except TimeoutError:
+        log.warning("bot link did not drain")
     server.close()
     await meeting.close()
     socket_path.unlink(missing_ok=True)
 
+    if not joined:
+        log.error("the bot never joined %s; nothing recorded", directory)
+        return 1
     payload = ended_payload(meeting, run_id, settings.transcript_max_chars)
     (directory / "meeting_ended.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1))
     targets = settings.subscribers("meeting_ended")
