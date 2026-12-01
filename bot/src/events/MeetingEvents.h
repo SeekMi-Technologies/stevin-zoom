@@ -90,6 +90,10 @@ public:
     void onParticipantProfilePictureStatusChange(bool) override {}
     void onFocusModeStateChanged(bool) override {}
     void onFocusModeShareTypeChanged(ZOOMSDK::FocusModeShareType) override {}
+    void onBotAuthorizerRelationChanged(unsigned int) override {}
+    void onVirtualNameTagStatusChanged(bool, unsigned int) override {}
+    void onVirtualNameTagRosterInfoUpdated(unsigned int) override {}
+    void onGrantCoOwnerPrivilegeChanged(bool) override {}
 };
 
 class ChatEvents : public ZOOMSDK::IMeetingChatCtrlEvent {
@@ -111,6 +115,7 @@ public:
 
     void onChatStatusChangedNotification(ZOOMSDK::ChatStatus*) override {}
     void onChatMsgDeleteNotification(const zchar_t*, ZOOMSDK::SDKChatMessageDeleteType) override {}
+    void onChatMessageEditNotification(ZOOMSDK::IChatMsgInfo*) override {}
     void onShareMeetingChatStatusChanged(bool) override {}
     void onFileSendStart(ZOOMSDK::ISDKFileSender*) override {}
     void onFileReceived(ZOOMSDK::ISDKFileReceiver*) override {}

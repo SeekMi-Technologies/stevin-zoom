@@ -301,7 +301,6 @@ SDKError Zoom::startRawRecording() {
             return err;
 
         auto* participants = m_meetingService->GetMeetingParticipantsController();
-        auto* audioController = m_meetingService->GetMeetingAudioController();
         auto* chatController = m_meetingService->GetMeetingChatController();
         if (!participants || !audioController || !chatController)
             return SDKERR_UNINITIALIZE;
