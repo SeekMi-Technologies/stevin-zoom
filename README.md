@@ -31,6 +31,21 @@ docker run --rm -v "$PWD/config.toml:/app/config.toml" -v "$PWD/data:/app/data" 
   stevin-zoom join '<zoom join url>'
 ```
 
+To let Stevin drive the bot, run `serve` instead of `join` and publish port 8080 over https:
+
+```sh
+docker run -d -p 8080:8080 -v "$PWD/config.toml:/app/config.toml" -v "$PWD/data:/app/data" \
+  -e ZOOM_CLIENT_ID -e ZOOM_CLIENT_SECRET -e ELEVENLABS_API_KEY -e ZOOM_HOOK_KEY_NOTES \
+  -e ZOOM_MCP_TOKEN stevin-zoom serve
+```
+
+- `<public_url>/mcp` is a streamable-HTTP MCP (bearer `ZOOM_MCP_TOKEN`) with `join`, `leave`,
+  `status`, `send_chat`, `read_chat`, `read_transcript` and `list_meetings`. Install it in
+  Stevin as a custom MCP.
+- `<public_url>/t/<run id>/<token>` is the transcript page of one meeting, live while the
+  meeting runs. The bot posts the link in the meeting chat and it is part of `meeting_ended`.
+  Links stop working after `link_days`.
+
 Each meeting is stored under `data/meetings/<run id>/`: `transcript.md`,
 `transcript.jsonl` and the `meeting_ended.json` that was sent.
 
