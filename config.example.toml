@@ -1,0 +1,13 @@
+bot_name = "Stevin"
+data_dir = "data"
+recording_notice = "Stevin 正在记录本次会议"
+languages = ["zh", "en"]
+# Command that starts the Zoom bot; the sidecar appends --join-url and --socket.
+bot_command = ["bot/build/stevin-zoom-bot"]
+
+# One row per automation that should run when a meeting ends. The URL and key come from
+# the automation's custom-webhook trigger; the key is read from the named env var.
+[[subscriptions]]
+event = "meeting_ended"
+url = "https://stevinbeta.stevin.app/webhook/custom/<automation id>"
+key_env = "ZOOM_HOOK_KEY_NOTES"
