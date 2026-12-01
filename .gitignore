@@ -7,3 +7,4 @@ data/
 config.toml
 bot/lib/zoomsdk/
 bot/build/
+*.pcm
