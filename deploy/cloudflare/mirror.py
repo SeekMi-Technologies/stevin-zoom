@@ -6,6 +6,7 @@ and once more after it exits.
 """
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 DATA = Path("/data")
@@ -23,14 +25,18 @@ STORE_HOST = "meetings.store"
 INTERVAL = 5.0
 
 
-def _call(key: str = "", body: bytes | None = None) -> bytes:
+def _open(key: str = "", body: bytes | None = None):
     request = urllib.request.Request(
         STORE + urllib.parse.quote(key),
         data=body,
         method="PUT" if body is not None else "GET",
         headers={"Host": STORE_HOST},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    return urllib.request.urlopen(request, timeout=30)
+
+
+def _call(key: str = "", body: bytes | None = None) -> bytes:
+    with _open(key, body) as response:
         return response.read()
 
 
@@ -48,7 +54,12 @@ def restore() -> dict[str, tuple[int, int]]:
     for key in keys:
         path = DATA / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_call(key))
+        with _open(key) as response:
+            path.write_bytes(response.read())
+            stored = response.headers.get("Last-Modified")
+        if stored:  # the meeting list is ordered by file time
+            written = parsedate_to_datetime(stored).timestamp()
+            os.utime(path, (written, written))
         seen[key] = _stamp(path)
     return seen
 
