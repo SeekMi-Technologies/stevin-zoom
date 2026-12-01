@@ -1,0 +1,15 @@
+{
+  "name": "stevin-zoom-cloudflare",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@cloudflare/containers": "^0.3.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.156.0"
+  }
+}

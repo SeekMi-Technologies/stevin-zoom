@@ -52,3 +52,27 @@ Each meeting is stored under `data/meetings/<run id>/`: `transcript.md`,
 `bot/` is derived from Zoom's MIT-licensed
 [meetingsdk-headless-linux-sample](https://github.com/zoom/meetingsdk-headless-linux-sample)
 at `c10031ec`; see `bot/LICENSE.md`.
+
+## Deploy on Cloudflare
+
+`deploy/cloudflare/` runs `serve` as a Cloudflare Container behind a Worker, so nothing has
+to change in Hidden Layer or hl-ops: Stevin connects to it as a custom MCP.
+
+- The Worker forwards `/mcp` and `/healthz` to the container and serves `/t/<run id>/<token>`
+  transcript pages itself, straight from R2.
+- The container's disk is wiped on restart, so `mirror.py` keeps `data/` in the R2 bucket
+  `stevin-zoom-meetings`: restored at start, uploaded every 5 seconds and at exit.
+- The container sleeps after 2 hours without a request and takes about 2 minutes to wake.
+  A meeting longer than that needs a call (for example `status`) to stay up.
+
+```sh
+docker build -t stevin-zoom .            # needs the Zoom SDK, see Run
+cd deploy/cloudflare && npm ci
+npx wrangler r2 bucket create stevin-zoom-meetings   # once
+npx wrangler secret bulk secrets.json    # once: ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET,
+                                         # ELEVENLABS_API_KEY, ZOOM_HOOK_KEY_NOTES, ZOOM_MCP_TOKEN
+npx wrangler deploy
+```
+
+The image contains the Zoom SDK and goes to the account's private Cloudflare registry.
+Set `public_url` in `deploy/cloudflare/config.toml` to the Worker's address.
