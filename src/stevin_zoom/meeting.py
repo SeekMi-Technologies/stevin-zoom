@@ -43,6 +43,7 @@ class Meeting:
         self.participants: dict[int, str] = {}
         self.seen: list[str] = []
         self._pending: set[asyncio.Future] = set()
+        self._closing: list[asyncio.Task] = []
 
     def elapsed(self) -> float:
         return self._clock() - self._origin
@@ -62,7 +63,10 @@ class Meeting:
         elif kind == "participants":
             self.participants = {int(p["id"]): p["name"] for p in event["participants"]}
             for user_id in self.speakers.keys() - self.participants.keys():
-                await self.speakers.pop(user_id).transcriber.close()
+                # In the background: closing waits for the last words, audio must keep flowing.
+                self._closing.append(
+                    asyncio.create_task(self.speakers.pop(user_id).transcriber.close())
+                )
             for user_id, name in self.participants.items():
                 if name not in self.seen:
                     self.seen.append(name)
@@ -90,7 +94,9 @@ class Meeting:
 
     async def close(self) -> None:
         self.ended_at = datetime.now(UTC)
-        await asyncio.gather(*(s.transcriber.close() for s in self.speakers.values()))
+        await asyncio.gather(
+            *self._closing, *(s.transcriber.close() for s in self.speakers.values())
+        )
         if self._pending:
             log.warning("%d turns had no final transcript", len(self._pending))
         self.transcript.close()

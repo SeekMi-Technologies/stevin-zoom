@@ -162,3 +162,24 @@ def test_botlink_frames_round_trip():
     assert json.loads(command[1]) == {"type": "send_chat", "text": "你好"}
     assert botlink.decode_audio(audio[1]) == (42, b"\1\2\3\4")
     assert end is None
+
+
+def test_a_speaker_who_left_gives_up_the_transcription_connection(tmp_path):
+    closed = []
+
+    class Tracked(FakeTranscriber):
+        async def close(self):
+            closed.append(self)
+
+    async def run():
+        meeting = Meeting(Transcript(tmp_path), Tracked, clock=lambda: 0.0)
+        both = [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
+        await meeting.on_event({"type": "participants", "participants": both})
+        await meeting.on_audio(1, b"x" * 10)
+        await meeting.on_event({"type": "participants", "participants": both[1:]})
+        await asyncio.sleep(0)
+        return meeting
+
+    meeting = asyncio.run(run())
+    assert 1 not in meeting.speakers
+    assert len(closed) == 1
