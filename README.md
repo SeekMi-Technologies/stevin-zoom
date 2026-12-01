@@ -76,3 +76,8 @@ npx wrangler deploy
 
 The image contains the Zoom SDK and goes to the account's private Cloudflare registry.
 Set `public_url` in `deploy/cloudflare/config.toml` to the Worker's address.
+
+CI (`.github/workflows/ci.yml`) lints and tests every PR. A merge to `main` that touches the
+bot, the sidecar or `deploy/` runs `deploy.yml`: it takes the Zoom SDK from the private R2
+bucket `stevin-zoom-sdk`, builds the image and runs `wrangler deploy`. It needs the
+`CLOUDFLARE_API_TOKEN` Actions secret. A deploy restarts the container.
