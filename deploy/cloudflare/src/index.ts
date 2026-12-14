@@ -10,6 +10,8 @@ interface Env {
   ZOOM_CLIENT_SECRET: string;
   ELEVENLABS_API_KEY: string;
   ZOOM_HOOK_KEY_NOTES: string;
+  ZOOM_HOOK_KEY_DELEGATION?: string;
+  OPENAI_API_KEY?: string;
   ZOOM_MCP_TOKEN: string;
 }
 
@@ -18,6 +20,8 @@ const SECRETS = [
   "ZOOM_CLIENT_SECRET",
   "ELEVENLABS_API_KEY",
   "ZOOM_HOOK_KEY_NOTES",
+  "ZOOM_HOOK_KEY_DELEGATION",
+  "OPENAI_API_KEY",
   "ZOOM_MCP_TOKEN",
 ] as const;
 
@@ -98,7 +102,9 @@ export class Zoom extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
-    this.envVars = Object.fromEntries(SECRETS.map(name => [name, env[name]]));
+    this.envVars = Object.fromEntries(
+      SECRETS.flatMap(name => (env[name] ? [[name, env[name]!]] : [])),
+    );
   }
 
   // Waking takes about two minutes, far longer than the library waits by default; a

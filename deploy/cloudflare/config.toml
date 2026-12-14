@@ -7,3 +7,8 @@ bot_command = ["/app/bot/build/zoomsdk"]
 event = "meeting_ended"
 url = "https://stevinbeta.stevin.app/webhook/custom/cc5d9d960934"
 key_env = "ZOOM_HOOK_KEY_NOTES"
+
+[[subscriptions]]
+event = "delegation"
+url = "https://stevinbeta.stevin.app/webhook/custom/0dd703a712c7"
+key_env = "ZOOM_HOOK_KEY_DELEGATION"

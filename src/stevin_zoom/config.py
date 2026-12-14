@@ -5,7 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EVENTS = ("meeting_ended",)
+EVENTS = ("meeting_ended", "delegation")
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,11 @@ class Config:
     mcp_token_env: str = "ZOOM_MCP_TOKEN"
     port: int = 8080
     link_days: int = 30
+    openai_key_env: str = "OPENAI_API_KEY"
+    live_model: str = "gpt-live-1.1"
+    live_voice: str = "marin"
+    live_intent_model: str = "gpt-6-luna"
+    live_ack_delay_ms: int = 800
     subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
 
     def subscribers(self, event: str) -> list[Subscription]:

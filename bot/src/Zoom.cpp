@@ -1,3 +1,4 @@
+#include <glib.h>
 #include "Zoom.h"
 #include "BotLink.h"
 #include "events/MeetingEvents.h"
@@ -202,6 +203,8 @@ SDKError Zoom::clean() {
     if (m_videoHelper)
         m_videoHelper->unSubscribe();
 
+    delete m_virtualMic;
+    m_virtualMic = nullptr;
     delete m_renderDelegate;
     return CleanUPSDK();
 }
@@ -295,6 +298,15 @@ SDKError Zoom::startRawRecording() {
         if (hasError(err, "subscribe to raw audio"))
             return err;
 
+        if (!m_virtualMic) {
+            m_virtualMic = new ZoomSDKVirtualAudioMic();
+            BotLink::instance().onAudioOut([this](const char* data, size_t len) {
+                if (m_virtualMic) m_virtualMic->push(data, len);
+            });
+        }
+        // Register the virtual mic lazily when unmuting, after JoinVoip() finishes connecting
+        // (registering before VoIP is ready causes IZoomSDKAudioRawDataSender::send() -> 13).
+
         auto* participants = m_meetingService->GetMeetingParticipantsController();
         auto* chatController = m_meetingService->GetMeetingChatController();
         if (!participants || !audioController || !chatController)
@@ -308,9 +320,11 @@ SDKError Zoom::startRawRecording() {
         if (hasError(err, "listen for chat")) return err;
 
         auto* info = m_meetingService->GetMeetingInfo();
+        auto* myself = participants->GetMySelfUser();
         BotLink::instance().event({
             {"type", picojson::value(string("meeting"))},
             {"id", picojson::value(m_config.meetingId())},
+            {"self_id", picojson::value(static_cast<double>(myself ? myself->GetUserID() : 0))},
             {"topic", picojson::value(string(info && info->GetMeetingTopic() ? info->GetMeetingTopic() : ""))}});
         sendParticipants(participants);
         BotLink::instance().event("joined");
@@ -344,7 +358,59 @@ void Zoom::connectSidecar() {
         if (type->second.get<string>() == "send_chat" && text != command.end() &&
             text->second.is<string>())
             sendChat(text->second.get<string>());
+        if (type->second.get<string>() == "mic_mute") {
+            auto muted = command.find("muted");
+            bool value = muted == command.end() || !muted->second.is<bool>() || muted->second.get<bool>();
+            if (value && m_virtualMic) m_virtualMic->clear();
+            auto* flag = new bool(value);
+            g_idle_add([](gpointer data) -> gboolean {
+                bool mutedFlag = *static_cast<bool*>(data);
+                delete static_cast<bool*>(data);
+                Zoom::getInstance().setMicMuted(mutedFlag);
+                return G_SOURCE_REMOVE;
+            }, flag);
+        }
+        if (type->second.get<string>() == "mic_clear" && m_virtualMic) {
+            m_virtualMic->clear();
+        }
     });
+}
+
+SDKError Zoom::setMicMuted(bool muted) {
+    m_wantUnmuted = !muted;
+    if (!m_meetingService) return SDKERR_UNINITIALIZE;
+    auto* audio = m_meetingService->GetMeetingAudioController();
+    if (!audio) return SDKERR_UNINITIALIZE;
+    unsigned int selfId = 0;
+    AudioType audioType = AUDIOTYPE_NONE;
+    if (auto* participants = m_meetingService->GetMeetingParticipantsController()) {
+        if (auto* myself = participants->GetMySelfUser()) {
+            selfId = myself->GetUserID();
+            audioType = myself->GetAudioJoinType();
+        }
+    }
+    if (!muted) {
+        if (audioType != AUDIOTYPE_VOIP) {
+            Log::info("waiting for VoIP before enabling virtual mic (audioType=" +
+                      std::to_string(audioType) + ")");
+            g_timeout_add(250, [](gpointer) -> gboolean {
+                auto& z = Zoom::getInstance();
+                if (!z.m_wantUnmuted) return G_SOURCE_REMOVE;
+                z.setMicMuted(false);
+                return G_SOURCE_REMOVE;
+            }, nullptr);
+            return SDKERR_SUCCESS;
+        }
+        if (!m_externalAudioRegistered && m_audioHelper && m_virtualMic) {
+            auto micErr = m_audioHelper->setExternalAudioSource(m_virtualMic);
+            if (!hasError(micErr, "set external audio source")) {
+                m_externalAudioRegistered = true;
+            }
+        }
+    }
+    auto err = muted ? audio->MuteAudio(selfId, true) : audio->UnMuteAudio(selfId);
+    hasError(err, muted ? "mute virtual mic" : "unmute virtual mic");
+    return err;
 }
 
 SDKError Zoom::sendChat(const string& text) {

@@ -55,6 +55,7 @@ add_executable(zoomsdk src/main.cpp
         src/raw_record/ZoomSDKRendererDelegate.h
         src/raw_send/ZoomSDKVideoSource.h
         src/raw_send/ZoomSDKVideoSource.cpp
+        src/raw_send/ZoomSDKVirtualAudioMic.h
         src/util/SocketServer.h
         src/util/SocketServer.cpp
 )
