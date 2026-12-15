@@ -81,6 +81,7 @@ class Recording:
         self._writer: asyncio.StreamWriter | None = None
         self.voice: LiveVoice | None = None
         self._audio_lock = asyncio.Lock()
+        self._voice_lock = asyncio.Lock()
 
     async def _command(self, command: dict) -> bool:
         if self._writer is None or not self.joined.is_set():
@@ -102,46 +103,48 @@ class Recording:
         return await self._command({"type": "send_chat", "text": text})
 
     async def start_voice(self, *, voice_name: str = "", mode: str = "") -> dict:
-        if not self.joined.is_set():
-            return {"error": "not in a meeting"}
-        if self.voice and self.voice.active:
+        async with self._voice_lock:
+            if not self.joined.is_set():
+                return {"error": "not in a meeting"}
+            if self.voice and self.voice.active:
+                if mode:
+                    return {**self.voice.stats, **(await self.voice.set_mode(mode))}
+                return self.voice.stats
+            api_key = os.environ.get(self.settings.openai_key_env, "")
+            if not api_key:
+                return {"error": f"{self.settings.openai_key_env} is not set"}
+            live = LiveVoice(
+                api_key=api_key,
+                bot_name=self.settings.bot_name,
+                model=self.settings.live_model,
+                voice=voice_name or self.settings.live_voice,
+                intent_model=self.settings.live_intent_model,
+                ack_delay_ms=self.settings.live_ack_delay_ms,
+                topic=self.meeting.topic,
+                participants=list(self.meeting.participants.values()),
+                self_id=self.meeting.self_id,
+                get_recent_transcript=self.meeting.recent_transcript,
+                on_audio_out=self._send_audio_out,
+                on_delegation=self._dispatch_delegation,
+            )
+            await live.start()
+            self.voice = live
+            await self._command({"type": "mic_mute", "muted": False})
             if mode:
-                return {**self.voice.stats, **(await self.voice.set_mode(mode))}
-            return self.voice.stats
-        api_key = os.environ.get(self.settings.openai_key_env, "")
-        if not api_key:
-            return {"error": f"{self.settings.openai_key_env} is not set"}
-        live = LiveVoice(
-            api_key=api_key,
-            bot_name=self.settings.bot_name,
-            model=self.settings.live_model,
-            voice=voice_name or self.settings.live_voice,
-            intent_model=self.settings.live_intent_model,
-            ack_delay_ms=self.settings.live_ack_delay_ms,
-            topic=self.meeting.topic,
-            participants=list(self.meeting.participants.values()),
-            self_id=self.meeting.self_id,
-            get_recent_transcript=self.meeting.recent_transcript,
-            on_audio_out=self._send_audio_out,
-            on_delegation=self._dispatch_delegation,
-        )
-        await live.start()
-        self.voice = live
-        await self._command({"type": "mic_mute", "muted": False})
-        if mode:
-            await live.set_mode(mode)
-        return live.stats
+                await live.set_mode(mode)
+            return live.stats
 
     async def stop_voice(self) -> dict:
-        try:
-            await self._command({"type": "mic_mute", "muted": True})
-        except OSError:
-            pass
-        if self.voice is not None:
-            log.info("stopping voice: %s", self.voice.stats)
-            voice, self.voice = self.voice, None
-            await voice.close()
-        return {"active": False}
+        async with self._voice_lock:
+            try:
+                await self._command({"type": "mic_mute", "muted": True})
+            except OSError:
+                pass
+            if self.voice is not None:
+                log.info("stopping voice: %s", self.voice.stats)
+                voice, self.voice = self.voice, None
+                await voice.close()
+            return {"active": False}
 
     async def speak(
         self, text: str, *, mode: str = "commentary", delegation_id: str | None = None
