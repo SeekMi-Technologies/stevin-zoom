@@ -587,7 +587,10 @@ class LiveVoice:
 
     async def update_context(self, text: str) -> None:
         if self.active and self._ws is not None and text.strip():
-            await self._append("thinking", text[:MAX_APPEND_CHARS], delegation_id=None)
+            try:
+                await self._append("thinking", text[:MAX_APPEND_CHARS], delegation_id=None)
+            except Exception:
+                log.warning("GPT-Live context update failed", exc_info=True)
 
     async def close(self) -> None:
         self._closing = True
