@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <sstream>
 
@@ -60,6 +61,7 @@ class Zoom : public Singleton<Zoom> {
 
     IZoomSDKAudioRawDataHelper* m_audioHelper = nullptr;
     ZoomSDKAudioRawDataDelegate* m_audioSource = nullptr;
+    std::mutex m_micMutex;
     ZoomSDKVirtualAudioMic* m_virtualMic = nullptr;
     bool m_externalAudioRegistered = false;
     bool m_wantUnmuted = false;

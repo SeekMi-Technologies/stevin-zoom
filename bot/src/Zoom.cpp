@@ -203,8 +203,14 @@ SDKError Zoom::clean() {
     if (m_videoHelper)
         m_videoHelper->unSubscribe();
 
-    delete m_virtualMic;
-    m_virtualMic = nullptr;
+    BotLink::instance().onAudioOut(nullptr);
+    ZoomSDKVirtualAudioMic* micToDelete = nullptr;
+    {
+        std::lock_guard lock(m_micMutex);
+        micToDelete = m_virtualMic;
+        m_virtualMic = nullptr;
+    }
+    delete micToDelete;
     delete m_renderDelegate;
     return CleanUPSDK();
 }
@@ -298,12 +304,16 @@ SDKError Zoom::startRawRecording() {
         if (hasError(err, "subscribe to raw audio"))
             return err;
 
-        if (!m_virtualMic) {
-            m_virtualMic = new ZoomSDKVirtualAudioMic();
-            BotLink::instance().onAudioOut([this](const char* data, size_t len) {
-                if (m_virtualMic) m_virtualMic->push(data, len);
-            });
+        {
+            std::lock_guard lock(m_micMutex);
+            if (!m_virtualMic) {
+                m_virtualMic = new ZoomSDKVirtualAudioMic();
+            }
         }
+        BotLink::instance().onAudioOut([this](const char* data, size_t len) {
+            std::lock_guard lock(m_micMutex);
+            if (m_virtualMic) m_virtualMic->push(data, len);
+        });
         // Register the virtual mic lazily when unmuting, after JoinVoip() finishes connecting
         // (registering before VoIP is ready causes IZoomSDKAudioRawDataSender::send() -> 13).
 
@@ -361,7 +371,10 @@ void Zoom::connectSidecar() {
         if (type->second.get<string>() == "mic_mute") {
             auto muted = command.find("muted");
             bool value = muted == command.end() || !muted->second.is<bool>() || muted->second.get<bool>();
-            if (value && m_virtualMic) m_virtualMic->clear();
+            if (value) {
+                std::lock_guard lock(m_micMutex);
+                if (m_virtualMic) m_virtualMic->clear();
+            }
             auto* flag = new bool(value);
             g_idle_add([](gpointer data) -> gboolean {
                 bool mutedFlag = *static_cast<bool*>(data);
@@ -370,8 +383,9 @@ void Zoom::connectSidecar() {
                 return G_SOURCE_REMOVE;
             }, flag);
         }
-        if (type->second.get<string>() == "mic_clear" && m_virtualMic) {
-            m_virtualMic->clear();
+        if (type->second.get<string>() == "mic_clear") {
+            std::lock_guard lock(m_micMutex);
+            if (m_virtualMic) m_virtualMic->clear();
         }
     });
 }
