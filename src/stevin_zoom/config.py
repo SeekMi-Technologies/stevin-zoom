@@ -51,6 +51,7 @@ class Config:
 
 def load(path: Path) -> Config:
     raw = tomllib.loads(path.read_text())
+    raw.pop("live_ack_delay_ms", None)  # removed; ignore for backwards-compatible configs
     subscriptions = tuple(Subscription(**row) for row in raw.pop("subscriptions", []))
     for row in subscriptions:
         if row.event not in EVENTS:
