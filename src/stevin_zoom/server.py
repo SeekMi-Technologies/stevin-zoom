@@ -124,12 +124,12 @@ class Sidecar:
             return {"error": "not in a meeting"}
         return {"sent": True}
 
-    async def set_voice(self, enabled: bool, mode: str = "", voice_name: str = "") -> dict:
+    async def set_voice(self, enabled: bool, voice_name: str = "") -> dict:
         live = self._live()
         if live is None:
             return {"error": "not in a meeting"}
         if enabled:
-            return await live.start_voice(voice_name=voice_name, mode=mode)
+            return await live.start_voice(voice_name=voice_name)
         return await live.stop_voice()
 
     async def speak(self, text: str, mode: str = "commentary", delegation_id: str = "") -> dict:
@@ -238,10 +238,9 @@ def build(sidecar: Sidecar, token: str):
         return await sidecar.send_chat(text, delegation_id=delegation_id)
 
     @mcp.tool()
-    async def voice(enabled: bool, mode: str = "", voice_name: str = "") -> dict:
-        """Turn GPT-Live 1.1 voice mode on or off in the current meeting. Optional `mode`:
-        normal, hype, roast, or quiet."""
-        return await sidecar.set_voice(enabled, mode=mode, voice_name=voice_name)
+    async def voice(enabled: bool, voice_name: str = "") -> dict:
+        """Turn GPT-Live 1.1 voice mode on or off in the current meeting."""
+        return await sidecar.set_voice(enabled, voice_name=voice_name)
 
     @mcp.tool()
     async def speak(text: str, mode: str = "commentary", delegation_id: str = "") -> dict:
