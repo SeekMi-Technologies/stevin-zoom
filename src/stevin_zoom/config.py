@@ -43,7 +43,6 @@ class Config:
     live_model: str = "gpt-live-1.1"
     live_voice: str = "marin"
     live_intent_model: str = "gpt-6-luna"
-    live_ack_delay_ms: int = 800
     subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
 
     def subscribers(self, event: str) -> list[Subscription]:

@@ -52,20 +52,12 @@ INTENT_SCHEMA = {
                 "Empty string if `task` is already self-contained."
             ),
         },
-        "ack_line": {
-            "type": "string",
-            "description": (
-                "Short spoken acknowledgement under 8 words in the speaker's language "
-                "saying what is being checked (never claiming completion). Empty string ONLY "
-                "for unprompted [background] speculative lookups."
-            ),
-        },
         "supersedes_previous": {
             "type": "boolean",
             "description": "True if this corrects or replaces an active in-progress request.",
         },
     },
-    "required": ["speaker", "task", "context", "ack_line", "supersedes_previous"],
+    "required": ["speaker", "task", "context", "supersedes_previous"],
 }
 
 
@@ -73,7 +65,6 @@ INTENT_SCHEMA = {
 class DelegationIntent:
     speaker: str
     task: str
-    ack_line: str
     context: str = ""
     supersedes_previous: bool = False
 
@@ -145,9 +136,11 @@ def build_instructions(
         "- Someone asks if you're still checking: answer briefly from your progress notes "
         "without starting a second run.\n\n"
         "Honesty and background findings:\n"
-        "- Delegate first whenever an answer depends on backend data. Never guess, invent "
-        "tool results, or claim something is done until a verified result comes back via "
-        "commentary.\n"
+        "- Delegate first whenever an answer depends on backend data. When acknowledging a "
+        "direct request, keep it crisp (under 8 words in the speaker's language, casual "
+        "coworker tone, e.g. '我看看 Linear。' / 'Checking the auth PR.') — never guess, "
+        "invent tool results, or claim something is done until a verified result comes back "
+        "via commentary.\n"
         "- When a verified result arrives via commentary, bring it in naturally at the next "
         "pause.\n"
         "- When background exploration lands silently in your thinking notes, hold it without "
@@ -237,7 +230,7 @@ async def tidy_delegation(
     live_tail: str,
     active_tasks: list[str],
 ) -> DelegationIntent:
-    """Use gpt-6-luna (reasoning.effort='none') to extract a clean task and specific ack."""
+    """Use gpt-6-luna (reasoning.effort='none') to extract a clean task and meeting context."""
     prompt = (
         f"You are preparing a backend request for {bot_name}, a sharp teammate in a Zoom call. "
         "Read the recent speaker-labelled transcript and the raw live ASR tail.\n"
@@ -245,15 +238,9 @@ async def tidy_delegation(
         "- Produce `context`: 1-2 clean sentences summarizing only the relevant meeting context "
         "(names, PR/issue numbers, decisions) the backend agent needs. Never copy raw transcript "
         "lines. Leave `context` empty if `task` is already self-contained.\n"
-        "- If the latest request directly addresses the bot by name or asks it to look up / do "
-        "something, this is NOT background: ALWAYS provide a short spoken `ack_line` (under 8 "
-        "words, casual coworker tone, strictly in the exact language/mix used in the latest "
-        "request, e.g. 'Pulling up the auth PR.' or '我看看 Linear。'). No AI-assistant filler "
-        "like 'Sure!', 'Of course!', or '好的，我马上帮您查一下'. Never claim completion.\n"
         "- ONLY if nobody directly addressed the bot in the latest request (speculative "
         "background exploration of an implementation, PR, file, or issue being discussed), "
-        "prefix `task` with '[background] ' and set `ack_line` to '' (empty string) so the bot "
-        "stays silent.\n"
+        "prefix `task` with '[background] '.\n"
         "- Set `supersedes_previous` to true only if this corrects or replaces an active task."
     )
     user_body = (
@@ -288,7 +275,6 @@ async def tidy_delegation(
     return DelegationIntent(
         speaker=parsed["speaker"],
         task=parsed["task"],
-        ack_line=parsed["ack_line"],
         context=parsed["context"],
         supersedes_previous=bool(parsed["supersedes_previous"]),
     )
@@ -315,7 +301,6 @@ class LiveVoice:
         model: str = "gpt-live-1.1",
         voice: str = "marin",
         intent_model: str = "gpt-6-luna",
-        ack_delay_ms: int = 800,
         topic: str = "",
         participants: list[str] | None = None,
         self_id: int = 0,
@@ -329,7 +314,6 @@ class LiveVoice:
         self.model = model
         self.voice = voice
         self.intent_model = intent_model
-        self.ack_delay_ms = ack_delay_ms
         self._topic = topic
         self._participants = participants or []
         self._get_recent_transcript = get_recent_transcript
@@ -398,10 +382,7 @@ class LiveVoice:
                         "format": {"type": "audio/pcm", "rate": LIVE_SAMPLE_RATE},
                         "output": {"voice": self.voice},
                     },
-                    "delegation": {
-                        "type": "client",
-                        "acknowledgement_delay_ms": self.ack_delay_ms,
-                    },
+                    "delegation": {"type": "client"},
                 },
             }
         )
@@ -510,8 +491,6 @@ class LiveVoice:
     async def _handle_delegation(self, delegation_id: str) -> None:
         t0 = time.monotonic()
         log.info("delegation %s created", delegation_id)
-        # Cancel OpenAI's generic automatic acknowledgment immediately.
-        await self._append("thinking", "", delegation_id=delegation_id)
         recent = self._get_recent_transcript()
         live_tail = "".join(self._input_tail[-40:]).strip()
         try:
@@ -530,16 +509,14 @@ class LiveVoice:
             intent = DelegationIntent(
                 speaker="Unknown",
                 task=live_tail or recent[-300:],
-                ack_line="On it, checking that now.",
             )
         tidy_ms = int((time.monotonic() - t0) * 1000)
         log.info(
-            "delegation %s tidied in %dms: speaker=%s task=%r ack=%r supersedes=%s",
+            "delegation %s tidied in %dms: speaker=%s task=%r supersedes=%s",
             delegation_id,
             tidy_ms,
             intent.speaker,
             intent.task,
-            intent.ack_line,
             intent.supersedes_previous,
         )
 
@@ -548,8 +525,11 @@ class LiveVoice:
             self._active_delegations.clear()
         self._active_delegations[delegation_id] = intent.task
 
-        if intent.ack_line:
-            await self._append("commentary", intent.ack_line, delegation_id=delegation_id)
+        await self._append(
+            "thinking",
+            f"Started backend task {delegation_id}: {intent.task}",
+            delegation_id=delegation_id,
+        )
         try:
             await self._on_delegation(delegation_id, intent)
         except Exception:

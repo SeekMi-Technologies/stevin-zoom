@@ -18,7 +18,7 @@
 class ZoomSDKVirtualAudioMic : public ZOOMSDK::IZoomSDKVirtualAudioMicEvent {
     static constexpr int kSampleRate = 16000;
     static constexpr size_t kChunkBytes = 640;  // 20 ms of 16 kHz mono PCM16
-    static constexpr size_t kMaxBufferBytes = kSampleRate * 2 * 30;  // cap at 30 s
+    static constexpr size_t kMaxBufferBytes = kSampleRate * 2 / 10;  // cap at 100 ms to avoid lag buildup
 
     std::mutex m_mutex;
     std::condition_variable m_cv;

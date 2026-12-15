@@ -117,7 +117,6 @@ class Recording:
                 model=self.settings.live_model,
                 voice=voice_name or self.settings.live_voice,
                 intent_model=self.settings.live_intent_model,
-                ack_delay_ms=self.settings.live_ack_delay_ms,
                 topic=self.meeting.topic,
                 participants=list(self.meeting.participants.values()),
                 self_id=self.meeting.self_id,

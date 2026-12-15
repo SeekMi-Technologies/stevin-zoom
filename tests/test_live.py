@@ -103,10 +103,7 @@ def test_live_voice_session_delegation_ack_and_supersede():
             assert first["type"] == "session.start"
             assert first["session"]["model"] == "gpt-live-1.1"
             assert first["session"]["audio"]["format"] == {"type": "audio/pcm", "rate": 16000}
-            assert first["session"]["delegation"] == {
-                "type": "client",
-                "acknowledgement_delay_ms": 800,
-            }
+            assert first["session"]["delegation"] == {"type": "client"}
             await ws.send(json.dumps({"type": "session.started", "session": {"id": "sess_test"}}))
             await ws.send(
                 json.dumps(
@@ -142,13 +139,11 @@ def test_live_voice_session_delegation_ack_and_supersede():
         intent1 = DelegationIntent(
             speaker="Yuandong",
             task="Check what is blocking the auth PR",
-            ack_line="Checking GitHub for the auth PR.",
             supersedes_previous=False,
         )
         intent2 = DelegationIntent(
             speaker="Yuandong",
             task="Check the Slack PR instead",
-            ack_line="Switching to the Slack PR.",
             supersedes_previous=True,
         )
 
@@ -185,10 +180,11 @@ def test_live_voice_session_delegation_ack_and_supersede():
 
                 non_start = [m for m in received if m["type"] != "session.start"]
                 assert non_start[0]["type"] == "session.thinking.append"
-                assert non_start[0]["content"] == ""
+                assert (
+                    non_start[0]["content"]
+                    == "Started backend task del_1: Check what is blocking the auth PR"
+                )
                 assert non_start[0]["delegation_id"] == "del_1"
-                assert non_start[1]["type"] == "session.commentary.append"
-                assert non_start[1]["content"] == "Checking GitHub for the auth PR."
 
                 await voice._handle_delegation("del_2")
                 assert voice.is_stale("del_1") is True
@@ -200,7 +196,7 @@ def test_live_voice_session_delegation_ack_and_supersede():
                 assert ok_res["spoken"] is True
 
                 await asyncio.sleep(0.05)
-                assert voice.stats["acked_appends"] >= 4
+                assert voice.stats["acked_appends"] >= 3
                 await voice.close()
 
     asyncio.run(run())
@@ -292,7 +288,6 @@ def test_delegation_payload_omits_raw_transcript_and_includes_context(tmp_path):
         intent = DelegationIntent(
             speaker="Yuandong",
             task="Post in Slack #team asking why Linear disconnects.",
-            ack_line="发到 Slack 群里问下。",
             context="Linear MCP is in pending review (tools_changed).",
         )
         with patch("stevin_zoom.app.webhook.publish", new=fake_publish):
