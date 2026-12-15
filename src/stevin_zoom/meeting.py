@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .transcriber import Turn
-from .transcript import Transcript
+from .transcript import Transcript, fit
 
 log = logging.getLogger(__name__)
 
@@ -29,16 +29,19 @@ class Meeting:
         transcript: Transcript,
         make_transcriber: Callable[[Callable[[], Turn]], object],
         *,
+        bot_name: str = "",
         clock: Callable[[], float] = time.monotonic,
     ):
         self.transcript = transcript
         self._make = make_transcriber
+        self.bot_name = bot_name
         self._clock = clock
         self._origin = clock()
         self.started_at = datetime.now(UTC)
         self.ended_at: datetime | None = None
         self.topic = ""
         self.meeting_id = ""
+        self.self_id = 0
         self.speakers: dict[int, Speaker] = {}
         self.participants: dict[int, str] = {}
         self.seen: list[str] = []
@@ -50,7 +53,12 @@ class Meeting:
 
     def _speaker(self, user_id: int) -> Speaker:
         if user_id not in self.speakers:
-            name = self.participants.get(user_id, f"Participant {user_id}")
+            fallback = (
+                self.bot_name
+                if self.bot_name and self.self_id and user_id == self.self_id
+                else f"Participant {user_id}"
+            )
+            name = self.participants.get(user_id, fallback)
             speaker = self.speakers[user_id] = Speaker(name)
             speaker.transcriber = self._make(lambda: self._open_turn(speaker))
         return self.speakers[user_id]
@@ -60,6 +68,7 @@ class Meeting:
         if kind == "meeting":
             self.topic = event.get("topic", "")
             self.meeting_id = str(event.get("id", ""))
+            self.self_id = int(event.get("self_id", 0) or 0)
         elif kind == "participants":
             self.participants = {int(p["id"]): p["name"] for p in event["participants"]}
             for user_id in self.speakers.keys() - self.participants.keys():
@@ -88,6 +97,10 @@ class Meeting:
             entry.text = text
 
         return Turn(delta, final)
+
+    def recent_transcript(self, max_chars: int = 4_000) -> str:
+        text, _ = fit(self.transcript.render(include_partial=True), max_chars, keep="tail")
+        return text
 
     async def on_audio(self, user_id: int, pcm: bytes) -> None:
         await self._speaker(user_id).transcriber.audio(pcm)

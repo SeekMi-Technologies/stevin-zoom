@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <sstream>
 
@@ -32,6 +33,7 @@
 #include "raw_record/ZoomSDKAudioRawDataDelegate.h"
 
 #include "raw_send/ZoomSDKVideoSource.h"
+#include "raw_send/ZoomSDKVirtualAudioMic.h"
 
 using namespace std;
 using namespace jwt;
@@ -57,8 +59,12 @@ class Zoom : public Singleton<Zoom> {
     IZoomSDKRenderer* m_videoHelper;
     ZoomSDKRendererDelegate* m_renderDelegate;
 
-    IZoomSDKAudioRawDataHelper* m_audioHelper;
-    ZoomSDKAudioRawDataDelegate* m_audioSource;
+    IZoomSDKAudioRawDataHelper* m_audioHelper = nullptr;
+    ZoomSDKAudioRawDataDelegate* m_audioSource = nullptr;
+    std::mutex m_micMutex;
+    ZoomSDKVirtualAudioMic* m_virtualMic = nullptr;
+    bool m_externalAudioRegistered = false;
+    bool m_wantUnmuted = false;
 
     ZoomSDKVideoSource* m_videoSource;
 
@@ -129,6 +135,7 @@ public:
     const Config& settings() const { return m_config; }
     void connectSidecar();
     SDKError sendChat(const string& text);
+    SDKError setMicMuted(bool muted);
 
     static bool hasError(SDKError e, const string& action="");
 

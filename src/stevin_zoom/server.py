@@ -76,6 +76,7 @@ class Sidecar:
         if live is None:
             return {"in_meeting": False}
         meeting = live.meeting
+        voice = getattr(live, "voice", None)
         return {
             "in_meeting": live.joined.is_set(),
             "run_id": live.run_id,
@@ -83,12 +84,16 @@ class Sidecar:
             "zoom_meeting_id": meeting.meeting_id,
             "participants": list(meeting.participants.values()),
             "transcript_url": live.url,
+            "voice": voice.stats if voice else {"active": False},
         }
 
-    async def join(self, url: str) -> dict:
+    async def join(self, url: str, voice: bool = False) -> dict:
         if self._live():
             return {"error": "already in a meeting; leave it first", **self.status()}
-        recording = self.current = self._make(self.settings, url, links=True)
+        kwargs = {"links": True}
+        if voice:
+            kwargs["voice_on_join"] = True
+        recording = self.current = self._make(self.settings, url, **kwargs)
         self._task = asyncio.create_task(recording.run())
         waits = [asyncio.create_task(e.wait()) for e in (recording.joined, recording.left)]
         await asyncio.wait(waits, timeout=JOIN_TIMEOUT, return_when="FIRST_COMPLETED")
@@ -108,11 +113,30 @@ class Sidecar:
         await self._task
         return {"in_meeting": False, "run_id": live.run_id, "transcript_url": live.url}
 
-    async def send_chat(self, text: str) -> dict:
+    async def send_chat(self, text: str, delegation_id: str = "") -> dict:
         live = self._live()
-        if live is None or not await live.send_chat(text):
+        if live is None:
+            return {"error": "not in a meeting"}
+        voice = getattr(live, "voice", None)
+        if delegation_id and voice and voice.is_stale(delegation_id):
+            return {"sent": False, "dropped": True, "reason": "superseded delegation"}
+        if not await live.send_chat(text):
             return {"error": "not in a meeting"}
         return {"sent": True}
+
+    async def set_voice(self, enabled: bool, mode: str = "", voice_name: str = "") -> dict:
+        live = self._live()
+        if live is None:
+            return {"error": "not in a meeting"}
+        if enabled:
+            return await live.start_voice(voice_name=voice_name, mode=mode)
+        return await live.stop_voice()
+
+    async def speak(self, text: str, mode: str = "commentary", delegation_id: str = "") -> dict:
+        live = self._live()
+        if live is None:
+            return {"error": "not in a meeting"}
+        return await live.speak(text, mode=mode, delegation_id=delegation_id or None)
 
     def read_transcript(self, run_id: str, start_line: int, max_chars: int) -> dict:
         run_id = self._resolve(run_id)
@@ -192,10 +216,10 @@ def build(sidecar: Sidecar, token: str):
     )
 
     @mcp.tool()
-    async def join(url: str) -> dict:
+    async def join(url: str, voice: bool = False) -> dict:
         """Join a Zoom meeting by its full join link (including the password) and start
-        recording it. The bot announces in the meeting chat that it is recording."""
-        return await sidecar.join(url)
+        recording it. Set `voice=True` to enable GPT-Live 1.1 voice mode on join."""
+        return await sidecar.join(url, voice=voice)
 
     @mcp.tool()
     async def leave() -> dict:
@@ -208,9 +232,22 @@ def build(sidecar: Sidecar, token: str):
         return sidecar.status()
 
     @mcp.tool()
-    async def send_chat(text: str) -> dict:
-        """Post a message to everyone in the current meeting's chat."""
-        return await sidecar.send_chat(text)
+    async def send_chat(text: str, delegation_id: str = "") -> dict:
+        """Post a message to everyone in the current meeting's chat. Pass `delegation_id`
+        when replying to a live delegation so superseded runs do not post duplicate messages."""
+        return await sidecar.send_chat(text, delegation_id=delegation_id)
+
+    @mcp.tool()
+    async def voice(enabled: bool, mode: str = "", voice_name: str = "") -> dict:
+        """Turn GPT-Live 1.1 voice mode on or off in the current meeting. Optional `mode`:
+        normal, hype, roast, or quiet."""
+        return await sidecar.set_voice(enabled, mode=mode, voice_name=voice_name)
+
+    @mcp.tool()
+    async def speak(text: str, mode: str = "commentary", delegation_id: str = "") -> dict:
+        """Speak in the current meeting (mode='commentary') or pass silent progress notes
+        (mode='thinking'). Falls back to meeting chat if voice mode is off."""
+        return await sidecar.speak(text, mode=mode, delegation_id=delegation_id)
 
     @mcp.tool()
     async def read_chat(run_id: str = "") -> dict:

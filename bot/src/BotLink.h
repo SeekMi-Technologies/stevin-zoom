@@ -22,6 +22,7 @@ class BotLink {
     int m_fd = -1;
     std::mutex m_write;
     std::function<void(const picojson::object&)> m_onCommand;
+    std::function<void(const char*, size_t)> m_onAudioOut;
 
     bool writeAll(const char* data, size_t length) {
         while (length > 0) {
@@ -73,6 +74,10 @@ class BotLink {
             if (length > (1u << 20)) break;
             std::string payload(length, '\0');
             if (!readAll(payload.data(), length)) break;
+            if (header[0] == 'O') {
+                if (m_onAudioOut) m_onAudioOut(payload.data(), payload.size());
+                continue;
+            }
             picojson::value value;
             if (header[0] != 'J' || !picojson::parse(value, payload).empty() ||
                 !value.is<picojson::object>())
@@ -117,6 +122,10 @@ public:
 
     void onCommand(std::function<void(const picojson::object&)> handler) {
         m_onCommand = std::move(handler);
+    }
+
+    void onAudioOut(std::function<void(const char*, size_t)> handler) {
+        m_onAudioOut = std::move(handler);
     }
 
     void event(const picojson::object& value) {

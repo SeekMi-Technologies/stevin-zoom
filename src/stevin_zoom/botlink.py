@@ -2,7 +2,8 @@
 
 Frame: 1 byte kind, 4 bytes big-endian payload length, payload.
   b"J"  UTF-8 JSON event (bot -> sidecar) or command (sidecar -> bot)
-  b"A"  4 bytes big-endian Zoom user id, then PCM16 little-endian mono (bot -> sidecar)
+  b"A"  4 bytes big-endian Zoom user id, then PCM16 little-endian mono 32 kHz (bot -> sidecar)
+  b"O"  PCM16 little-endian mono 16 kHz outgoing virtual-mic audio (sidecar -> bot)
 """
 
 import asyncio
@@ -26,6 +27,10 @@ async def read_frame(reader: asyncio.StreamReader) -> tuple[bytes, bytes] | None
 def encode_command(command: dict) -> bytes:
     payload = json.dumps(command, ensure_ascii=False).encode()
     return HEADER.pack(b"J", len(payload)) + payload
+
+
+def encode_audio_out(pcm: bytes) -> bytes:
+    return HEADER.pack(b"O", len(pcm)) + pcm
 
 
 def decode_audio(payload: bytes) -> tuple[int, bytes]:
