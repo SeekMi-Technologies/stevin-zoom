@@ -245,14 +245,15 @@ async def tidy_delegation(
         "- Produce `context`: 1-2 clean sentences summarizing only the relevant meeting context "
         "(names, PR/issue numbers, decisions) the backend agent needs. Never copy raw transcript "
         "lines. Leave `context` empty if `task` is already self-contained.\n"
-        "- If anyone directly addressed the bot by name or asked it to look up / do something, "
-        "this is NOT background: ALWAYS provide a short spoken `ack_line` (under 8 words, casual "
-        "coworker tone, strictly in the exact language/mix used in the latest request, e.g. "
-        "'Pulling up the auth PR.' or '我看看 Linear。'). No AI-assistant filler like 'Sure!', "
-        "'Of course!', or '好的，我马上帮您查一下'. Never claim completion.\n"
-        "- ONLY if nobody directly addressed the bot (speculative background exploration of an "
-        "implementation, PR, file, or issue being discussed), prefix `task` with "
-        "'[background] ' and set `ack_line` to '' (empty string) so the bot stays silent.\n"
+        "- If the latest request directly addresses the bot by name or asks it to look up / do "
+        "something, this is NOT background: ALWAYS provide a short spoken `ack_line` (under 8 "
+        "words, casual coworker tone, strictly in the exact language/mix used in the latest "
+        "request, e.g. 'Pulling up the auth PR.' or '我看看 Linear。'). No AI-assistant filler "
+        "like 'Sure!', 'Of course!', or '好的，我马上帮您查一下'. Never claim completion.\n"
+        "- ONLY if nobody directly addressed the bot in the latest request (speculative "
+        "background exploration of an implementation, PR, file, or issue being discussed), "
+        "prefix `task` with '[background] ' and set `ack_line` to '' (empty string) so the bot "
+        "stays silent.\n"
         "- Set `supersedes_previous` to true only if this corrects or replaces an active task."
     )
     user_body = (
@@ -580,7 +581,7 @@ class LiveVoice:
             return {"dropped": True, "reason": "superseded delegation"}
         if not self.active or self._ws is None:
             return {"spoken": False, "reason": "voice inactive"}
-        log.info("speak(%s, delegation=%s): %r", mode, delegation_id, text[:120])
+        log.info("speak(%s, delegation=%s, chars=%d)", mode, delegation_id, len(text))
         chunks = [
             text[i : i + MAX_APPEND_CHARS] for i in range(0, max(len(text), 1), MAX_APPEND_CHARS)
         ]
