@@ -133,11 +133,14 @@ class Recording:
         return live.stats
 
     async def stop_voice(self) -> dict:
-        await self._command({"type": "mic_mute", "muted": True})
+        try:
+            await self._command({"type": "mic_mute", "muted": True})
+        except OSError:
+            pass
         if self.voice is not None:
             log.info("stopping voice: %s", self.voice.stats)
-            await self.voice.close()
-            self.voice = None
+            voice, self.voice = self.voice, None
+            await voice.close()
         return {"active": False}
 
     async def speak(
