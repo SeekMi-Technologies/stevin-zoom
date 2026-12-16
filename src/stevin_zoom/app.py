@@ -125,7 +125,13 @@ class Recording:
                 await self._send_video_out(OUT_W, OUT_H, frame)
                 await asyncio.sleep(1 / 12)
         except asyncio.CancelledError:
-            pass
+            return
+        except OSError:
+            return
+        if self._avatar is avatar:
+            self._avatar = None
+        try:
+            await self._command({"type": "video_mute", "muted": True})
         except OSError:
             pass
 
