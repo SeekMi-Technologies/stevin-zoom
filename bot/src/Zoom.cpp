@@ -190,20 +190,10 @@ SDKError Zoom::leave() {
 SDKError Zoom::clean() {
     BotLink::instance().onAudioOut(nullptr);
     BotLink::instance().onVideoOut(nullptr);
-    ZoomSDKVirtualVideoSource* videoToDelete = nullptr;
     {
         std::lock_guard lock(m_videoMutex);
-        videoToDelete = m_virtualVideo;
-        m_virtualVideo = nullptr;
+        if (m_virtualVideo) m_virtualVideo->stop();
     }
-    delete videoToDelete;
-    ZoomSDKVirtualAudioMic* micToDelete = nullptr;
-    {
-        std::lock_guard lock(m_micMutex);
-        micToDelete = m_virtualMic;
-        m_virtualMic = nullptr;
-    }
-    delete micToDelete;
 
     if (m_meetingService)
         DestroyMeetingService(m_meetingService);
@@ -220,6 +210,20 @@ SDKError Zoom::clean() {
     if (m_videoHelper)
         m_videoHelper->unSubscribe();
 
+    ZoomSDKVirtualAudioMic* micToDelete = nullptr;
+    {
+        std::lock_guard lock(m_micMutex);
+        micToDelete = m_virtualMic;
+        m_virtualMic = nullptr;
+    }
+    delete micToDelete;
+    ZoomSDKVirtualVideoSource* videoToDelete = nullptr;
+    {
+        std::lock_guard lock(m_videoMutex);
+        videoToDelete = m_virtualVideo;
+        m_virtualVideo = nullptr;
+    }
+    delete videoToDelete;
     delete m_renderDelegate;
     return CleanUPSDK();
 }

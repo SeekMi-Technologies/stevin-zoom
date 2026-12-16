@@ -80,7 +80,12 @@ public:
     ZoomSDKVirtualVideoSource() : m_thread(&ZoomSDKVirtualVideoSource::sendLoop, this) {}
 
     ~ZoomSDKVirtualVideoSource() override {
+        stop();
+    }
+
+    void stop() {
         {
+            std::lock_guard sendLock(m_sendMutex);
             std::lock_guard lock(m_mutex);
             m_stop = true;
             m_sending = false;
