@@ -299,3 +299,40 @@ def test_delegation_payload_omits_raw_transcript_and_includes_context(tmp_path):
         assert captured[0]["context"] == intent.context
 
     asyncio.run(run())
+
+
+def test_botlink_encode_video_out_and_doge_avatar():
+    from stevin_zoom.avatar import OUT_H, OUT_W, DogeDeskAvatar, pcm16_level
+
+    av = DogeDeskAvatar()
+    idle = av.render_i420(now=1.0)
+    expected_len = OUT_W * OUT_H * 3 // 2
+    assert len(idle) == expected_len
+
+    frame = botlink.encode_video_out(OUT_W, OUT_H, idle)
+    kind, length = struct.unpack(">cI", frame[:5])
+    w, h = struct.unpack(">HH", frame[5:9])
+    assert kind == b"V"
+    assert length == 4 + expected_len
+    assert (w, h) == (OUT_W, OUT_H)
+
+    loud_pcm = _pcm([12_000 if (i % 16) < 8 else -12_000 for i in range(640)])
+    assert pcm16_level(b"\x00" * 640) == 0.0
+    assert pcm16_level(loud_pcm) > 0.8
+
+    av.feed_audio(loud_pcm, now=2.0)
+    av.feed_audio(loud_pcm, now=2.02)
+    speaking = av.render_i420(now=2.05)
+    assert len(speaking) == expected_len
+    assert speaking != idle
+
+    av.set_working(1, "LINEAR...")
+    working = av.render_i420(now=3.0)
+    assert len(working) == expected_len
+    assert working != speaking
+
+    av.set_working(0)
+    av.flash_chat_sent(now=4.0)
+    flashed = av.render_i420(now=4.1)
+    assert len(flashed) == expected_len
+    assert flashed != idle

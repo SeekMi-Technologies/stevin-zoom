@@ -34,6 +34,7 @@
 
 #include "raw_send/ZoomSDKVideoSource.h"
 #include "raw_send/ZoomSDKVirtualAudioMic.h"
+#include "raw_send/ZoomSDKVirtualVideoSource.h"
 
 using namespace std;
 using namespace jwt;
@@ -65,6 +66,10 @@ class Zoom : public Singleton<Zoom> {
     ZoomSDKVirtualAudioMic* m_virtualMic = nullptr;
     bool m_externalAudioRegistered = false;
     bool m_wantUnmuted = false;
+
+    std::mutex m_videoMutex;
+    ZoomSDKVirtualVideoSource* m_virtualVideo = nullptr;
+    bool m_externalVideoRegistered = false;
 
     ZoomSDKVideoSource* m_videoSource;
 
@@ -136,6 +141,7 @@ public:
     void connectSidecar();
     SDKError sendChat(const string& text);
     SDKError setMicMuted(bool muted);
+    SDKError setVideoMuted(bool muted);
 
     static bool hasError(SDKError e, const string& action="");
 

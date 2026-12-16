@@ -204,6 +204,7 @@ SDKError Zoom::clean() {
         m_videoHelper->unSubscribe();
 
     BotLink::instance().onAudioOut(nullptr);
+    BotLink::instance().onVideoOut(nullptr);
     ZoomSDKVirtualAudioMic* micToDelete = nullptr;
     {
         std::lock_guard lock(m_micMutex);
@@ -211,6 +212,13 @@ SDKError Zoom::clean() {
         m_virtualMic = nullptr;
     }
     delete micToDelete;
+    ZoomSDKVirtualVideoSource* videoToDelete = nullptr;
+    {
+        std::lock_guard lock(m_videoMutex);
+        videoToDelete = m_virtualVideo;
+        m_virtualVideo = nullptr;
+    }
+    delete videoToDelete;
     delete m_renderDelegate;
     return CleanUPSDK();
 }
@@ -314,6 +322,16 @@ SDKError Zoom::startRawRecording() {
             std::lock_guard lock(m_micMutex);
             if (m_virtualMic) m_virtualMic->push(data, len);
         });
+        {
+            std::lock_guard lock(m_videoMutex);
+            if (!m_virtualVideo) {
+                m_virtualVideo = new ZoomSDKVirtualVideoSource();
+            }
+        }
+        BotLink::instance().onVideoOut([this](int w, int h, const char* data, size_t len) {
+            std::lock_guard lock(m_videoMutex);
+            if (m_virtualVideo) m_virtualVideo->pushFrame(w, h, data, len);
+        });
         // Register the virtual mic lazily when unmuting, after JoinVoip() finishes connecting
         // (registering before VoIP is ready causes IZoomSDKAudioRawDataSender::send() -> 13).
 
@@ -387,6 +405,21 @@ void Zoom::connectSidecar() {
             std::lock_guard lock(m_micMutex);
             if (m_virtualMic) m_virtualMic->clear();
         }
+        if (type->second.get<string>() == "video_mute") {
+            auto muted = command.find("muted");
+            bool value = muted == command.end() || !muted->second.is<bool>() || muted->second.get<bool>();
+            if (value) {
+                std::lock_guard lock(m_videoMutex);
+                if (m_virtualVideo) m_virtualVideo->clear();
+            }
+            auto* flag = new bool(value);
+            g_idle_add([](gpointer data) -> gboolean {
+                bool mutedFlag = *static_cast<bool*>(data);
+                delete static_cast<bool*>(data);
+                Zoom::getInstance().setVideoMuted(mutedFlag);
+                return G_SOURCE_REMOVE;
+            }, flag);
+        }
     });
 }
 
@@ -424,6 +457,34 @@ SDKError Zoom::setMicMuted(bool muted) {
     }
     auto err = muted ? audio->MuteAudio(selfId, true) : audio->UnMuteAudio(selfId);
     hasError(err, muted ? "mute virtual mic" : "unmute virtual mic");
+    return err;
+}
+
+SDKError Zoom::setVideoMuted(bool muted) {
+    if (!m_meetingService) return SDKERR_UNINITIALIZE;
+    auto* videoCtl = m_meetingService->GetMeetingVideoController();
+    if (!videoCtl) return SDKERR_UNINITIALIZE;
+    if (!muted) {
+        if (m_settingService) {
+            if (auto* videoSettings = m_settingService->GetVideoSettings()) {
+                videoSettings->EnableAutoTurnOffVideoWhenJoinMeeting(false);
+            }
+        }
+        if (!m_externalVideoRegistered && m_virtualVideo) {
+            auto* videoSourceHelper = GetRawdataVideoSourceHelper();
+            if (!videoSourceHelper) {
+                Log::error("GetRawdataVideoSourceHelper returned null");
+                return SDKERR_UNINITIALIZE;
+            }
+            auto regErr = videoSourceHelper->setExternalVideoSource(
+                m_virtualVideo, FrameDataFormat_I420_FULL);
+            if (!hasError(regErr, "set external video source")) {
+                m_externalVideoRegistered = true;
+            }
+        }
+    }
+    auto err = muted ? videoCtl->MuteVideo() : videoCtl->UnmuteVideo();
+    hasError(err, muted ? "mute virtual camera" : "unmute virtual camera");
     return err;
 }
 
