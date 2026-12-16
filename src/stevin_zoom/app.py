@@ -206,6 +206,8 @@ class Recording:
         targets = self.settings.subscribers("delegation")
         if not targets:
             log.info("delegation %s (%s): no subscribers configured", delegation_id, intent.task)
+            if self.voice is not None:
+                self.voice._active_delegations.pop(delegation_id, None)
             return
         payload = {
             "event": "delegation",

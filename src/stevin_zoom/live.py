@@ -568,7 +568,10 @@ class LiveVoice:
         event_ids = []
         for chunk in chunks:
             event_ids.append(await self._append(mode, chunk, delegation_id=delegation_id))
-        if mode == "commentary" and delegation_id:
+        if delegation_id and (
+            mode == "commentary"
+            or self._active_delegations.get(delegation_id, "").startswith("[background]")
+        ):
             self._active_delegations.pop(delegation_id, None)
         return {"spoken": True, "mode": mode, "event_ids": event_ids}
 
