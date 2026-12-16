@@ -2,8 +2,8 @@
 
 Runs completely inside stevin-zoom: streams mixed 16 kHz PCM16 room audio to OpenAI's
 primary Live WebSocket, plays returned 16 kHz PCM16 audio into the bot's virtual mic,
-tidies delegations with gpt-6-luna (reasoning.effort="none"), and exposes speak() /
-mode switching for the Stevin harness.
+tidies delegations with gpt-6-luna (reasoning.effort="none"), and exposes speak()
+for the Stevin harness.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import base64
 import json
 import logging
 import sys
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -31,22 +32,6 @@ CHUNK_BYTES = CHUNK_SAMPLES * 2
 SILENCE_CHUNK = b"\x00" * CHUNK_BYTES
 MAX_APPEND_CHARS = 1_500  # stay safely under OpenAI's 500-token append limit
 
-MODES: dict[str, str] = {
-    "normal": ("Back to normal teammate mode: sharp, concise, natural, light dry wit when earned."),
-    "hype": (
-        "Dial up the energy: celebrate wins and shipped work with genuine teammate hype, "
-        "still brief and never corny."
-    ),
-    "roast": (
-        "Playful roast mode: dry, quick-witted teasing about bad estimates, scope creep, "
-        "and tech debt — always good-natured, never personal, one punchy line at a time."
-    ),
-    "quiet": (
-        "Heads-down mode: stay completely quiet unless directly pulled in, then answer in "
-        "one crisp sentence."
-    ),
-}
-
 INTENT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -59,11 +44,12 @@ INTENT_SCHEMA = {
             "type": "string",
             "description": "Clean, self-contained task description for the backend agent.",
         },
-        "ack_line": {
+        "context": {
             "type": "string",
             "description": (
-                "Short spoken acknowledgement under 10 words in the speaker's language "
-                "saying what is being checked (never claiming completion)."
+                "1-2 clean sentences summarizing only the relevant meeting context needed "
+                "for the task (entities, PRs, issues, decisions). Never copy raw transcript lines. "
+                "Empty string if `task` is already self-contained."
             ),
         },
         "supersedes_previous": {
@@ -71,7 +57,7 @@ INTENT_SCHEMA = {
             "description": "True if this corrects or replaces an active in-progress request.",
         },
     },
-    "required": ["speaker", "task", "ack_line", "supersedes_previous"],
+    "required": ["speaker", "task", "context", "supersedes_previous"],
 }
 
 
@@ -79,7 +65,7 @@ INTENT_SCHEMA = {
 class DelegationIntent:
     speaker: str
     task: str
-    ack_line: str
+    context: str = ""
     supersedes_previous: bool = False
 
 
@@ -115,6 +101,9 @@ def build_instructions(
         "raw URLs or long IDs. Round numbers naturally and say 'dropped the link in chat' "
         "when sending links.\n\n"
         "When to take the floor:\n"
+        "- Whenever someone directly addresses you by name, ALWAYS answer right away — even if "
+        "a backend task is still running (give a quick status update or answer the conversational "
+        "question directly; never leave a direct mention in silence).\n"
         "- Jump in when someone talks to you, asks the room something you know or can check, "
         "misses an obvious flaw or risk, or creates a real opening for a sharp question, "
         "pushback, or quick joke.\n"
@@ -147,9 +136,11 @@ def build_instructions(
         "- Someone asks if you're still checking: answer briefly from your progress notes "
         "without starting a second run.\n\n"
         "Honesty and background findings:\n"
-        "- Delegate first whenever an answer depends on backend data. Never guess, invent "
-        "tool results, or claim something is done until a verified result comes back via "
-        "commentary.\n"
+        "- Delegate first whenever an answer depends on backend data. When acknowledging a "
+        "direct request, keep it crisp (under 8 words in the speaker's language, casual "
+        "coworker tone, e.g. '我看看 Linear。' / 'Checking the auth PR.') — never guess, "
+        "invent tool results, or claim something is done until a verified result comes back "
+        "via commentary.\n"
         "- When a verified result arrives via commentary, bring it in naturally at the next "
         "pause.\n"
         "- When background exploration lands silently in your thinking notes, hold it without "
@@ -239,18 +230,17 @@ async def tidy_delegation(
     live_tail: str,
     active_tasks: list[str],
 ) -> DelegationIntent:
-    """Use gpt-6-luna (reasoning.effort='none') to extract a clean task and specific ack."""
+    """Use gpt-6-luna (reasoning.effort='none') to extract a clean task and meeting context."""
     prompt = (
         f"You are preparing a backend request for {bot_name}, a sharp teammate in a Zoom call. "
         "Read the recent speaker-labelled transcript and the raw live ASR tail.\n"
         "- Produce a clear, self-contained `task` for the backend agent.\n"
-        "- If nobody directly asked the bot (speculative background exploration of an "
-        "implementation, PR, file, or issue being discussed), prefix `task` with "
-        "'[background] ' and set `ack_line` to '' (empty string) so the bot stays silent.\n"
-        "- Otherwise produce `ack_line`: under 8 words in a casual coworker tone, strictly in "
-        "the exact language/mix used in the latest request (e.g. 'Pulling up the auth PR.' or "
-        "'我看看 Linear。'). No AI-assistant filler like 'Sure!', 'Of course!', or "
-        "'好的，我马上帮您查一下'. Never claim completion.\n"
+        "- Produce `context`: 1-2 clean sentences summarizing only the relevant meeting context "
+        "(names, PR/issue numbers, decisions) the backend agent needs. Never copy raw transcript "
+        "lines. Leave `context` empty if `task` is already self-contained.\n"
+        "- ONLY if nobody directly addressed the bot in the latest request (speculative "
+        "background exploration of an implementation, PR, file, or issue being discussed), "
+        "prefix `task` with '[background] '.\n"
         "- Set `supersedes_previous` to true only if this corrects or replaces an active task."
     )
     user_body = (
@@ -285,7 +275,7 @@ async def tidy_delegation(
     return DelegationIntent(
         speaker=parsed["speaker"],
         task=parsed["task"],
-        ack_line=parsed["ack_line"],
+        context=parsed["context"],
         supersedes_previous=bool(parsed["supersedes_previous"]),
     )
 
@@ -311,7 +301,6 @@ class LiveVoice:
         model: str = "gpt-live-1.1",
         voice: str = "marin",
         intent_model: str = "gpt-6-luna",
-        ack_delay_ms: int = 800,
         topic: str = "",
         participants: list[str] | None = None,
         self_id: int = 0,
@@ -325,7 +314,6 @@ class LiveVoice:
         self.model = model
         self.voice = voice
         self.intent_model = intent_model
-        self.ack_delay_ms = ack_delay_ms
         self._topic = topic
         self._participants = participants or []
         self._get_recent_transcript = get_recent_transcript
@@ -334,7 +322,6 @@ class LiveVoice:
         self._ws_url = ws_url
 
         self.mixer = AudioMixer(self_id=self_id)
-        self.mode = "normal"
         self.session_id = ""
         self.active = False
         self._closing = False
@@ -367,7 +354,6 @@ class LiveVoice:
             "session_id": self.session_id,
             "model": self.model,
             "voice": self.voice,
-            "mode": self.mode,
             "active_delegations": len(self._active_delegations),
             "acked_appends": len(self._acked_appends),
             "audio_in_bytes": self._audio_in_bytes,
@@ -396,10 +382,7 @@ class LiveVoice:
                         "format": {"type": "audio/pcm", "rate": LIVE_SAMPLE_RATE},
                         "output": {"voice": self.voice},
                     },
-                    "delegation": {
-                        "type": "client",
-                        "acknowledgement_delay_ms": self.ack_delay_ms,
-                    },
+                    "delegation": {"type": "client"},
                 },
             }
         )
@@ -506,8 +489,8 @@ class LiveVoice:
             log.warning("GPT-Live error: %s", err)
 
     async def _handle_delegation(self, delegation_id: str) -> None:
-        # Cancel OpenAI's generic automatic acknowledgment immediately.
-        await self._append("thinking", "", delegation_id=delegation_id)
+        t0 = time.monotonic()
+        log.info("delegation %s created", delegation_id)
         recent = self._get_recent_transcript()
         live_tail = "".join(self._input_tail[-40:]).strip()
         try:
@@ -526,16 +509,27 @@ class LiveVoice:
             intent = DelegationIntent(
                 speaker="Unknown",
                 task=live_tail or recent[-300:],
-                ack_line="On it, checking that now.",
             )
+        tidy_ms = int((time.monotonic() - t0) * 1000)
+        log.info(
+            "delegation %s tidied in %dms: speaker=%s task=%r supersedes=%s",
+            delegation_id,
+            tidy_ms,
+            intent.speaker,
+            intent.task,
+            intent.supersedes_previous,
+        )
 
         if intent.supersedes_previous and self._active_delegations:
             self._stale_delegations.update(self._active_delegations.keys())
             self._active_delegations.clear()
         self._active_delegations[delegation_id] = intent.task
 
-        if intent.ack_line:
-            await self._append("commentary", intent.ack_line, delegation_id=delegation_id)
+        await self._append(
+            "thinking",
+            f"Started backend task {delegation_id}: {intent.task}",
+            delegation_id=delegation_id,
+        )
         try:
             await self._on_delegation(delegation_id, intent)
         except Exception:
@@ -567,6 +561,7 @@ class LiveVoice:
             return {"dropped": True, "reason": "superseded delegation"}
         if not self.active or self._ws is None:
             return {"spoken": False, "reason": "voice inactive"}
+        log.info("speak(%s, delegation=%s, chars=%d)", mode, delegation_id, len(text))
         chunks = [
             text[i : i + MAX_APPEND_CHARS] for i in range(0, max(len(text), 1), MAX_APPEND_CHARS)
         ]
@@ -576,14 +571,6 @@ class LiveVoice:
         if mode == "commentary" and delegation_id:
             self._active_delegations.pop(delegation_id, None)
         return {"spoken": True, "mode": mode, "event_ids": event_ids}
-
-    async def set_mode(self, mode: str) -> dict:
-        if mode not in MODES:
-            return {"error": f"unknown mode {mode!r}; choose one of {sorted(MODES)}"}
-        self.mode = mode
-        if self.active and self._ws is not None:
-            await self._append("instructions", MODES[mode], delegation_id=None)
-        return {"mode": mode}
 
     async def update_context(self, text: str) -> None:
         if self.active and self._ws is not None and text.strip():

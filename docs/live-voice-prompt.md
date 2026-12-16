@@ -54,26 +54,8 @@ Honesty & background findings:
 
 ---
 
-## 2. Runtime Mode Shifts (`session.instructions.append`)
+## 2. `gpt-6-luna` Cleanup Prompt (`tidy_delegation`)
 
-Short, spoken-register nudges when someone switches mode mid-call:
+GPT-Live speaks its own native acknowledgement immediately (no `acknowledgement_delay_ms` delay and no empty `thinking.append` suppression). In parallel, `gpt-6-luna` extracts `{speaker, task, context, supersedes_previous}` for the backend webhook and feeds `Started backend task <id>: <task>` back to GPT-Live via `session.thinking.append`.
 
-- **`normal`**:
-  > Back to normal teammate mode: sharp, concise, natural, light wit when earned.
-- **`hype`**:
-  > Dial up the energy: celebrate wins and shipped work with genuine teammate hype, still brief and never corny.
-- **`roast`**:
-  > Playful roast mode: dry, quick-witted teasing about bad estimates, scope creep, and tech debt — always good-natured, never personal, one punchy line at a time.
-- **`quiet`**:
-  > Heads-down mode: stay completely quiet unless directly pulled in, then answer in one crisp sentence.
-
----
-
-## 3. `gpt-6-luna` Cleanup & Ack Prompt (`tidy_delegation`)
-
-Keep the spoken `ack_line` free of AI-voice filler too:
-
-- **Good acks:** `"Pulling up the auth PR."`, `"Checking Linear."`, `"我看看 Linear。"`, `"我去翻下 Slack。"`
-- **Banned acks:** `"Sure! Let me check that for you."`, `"Of course, I'll look into that right away."`, `"好的，我马上帮您查一下。"`
-- **Speculative background lookups:** if nobody directly asked Stevin (the team is just discussing an implementation / PR / issue), prefix `task` with `[background]` and set `ack_line` to `""` so Stevin stays completely silent while exploring.
-- **Rule:** Under 8 words (or `""` for `[background]`), strictly in the exact language/mix of the latest request, casual coworker tone, never claiming completion.
+- **Speculative background lookups:** if nobody directly asked Stevin (the team is just discussing an implementation / PR / issue), prefix `task` with `[background]`.

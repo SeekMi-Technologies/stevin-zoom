@@ -103,10 +103,7 @@ def test_live_voice_session_delegation_ack_and_supersede():
             assert first["type"] == "session.start"
             assert first["session"]["model"] == "gpt-live-1.1"
             assert first["session"]["audio"]["format"] == {"type": "audio/pcm", "rate": 16000}
-            assert first["session"]["delegation"] == {
-                "type": "client",
-                "acknowledgement_delay_ms": 800,
-            }
+            assert first["session"]["delegation"] == {"type": "client"}
             await ws.send(json.dumps({"type": "session.started", "session": {"id": "sess_test"}}))
             await ws.send(
                 json.dumps(
@@ -142,13 +139,11 @@ def test_live_voice_session_delegation_ack_and_supersede():
         intent1 = DelegationIntent(
             speaker="Yuandong",
             task="Check what is blocking the auth PR",
-            ack_line="Checking GitHub for the auth PR.",
             supersedes_previous=False,
         )
         intent2 = DelegationIntent(
             speaker="Yuandong",
             task="Check the Slack PR instead",
-            ack_line="Switching to the Slack PR.",
             supersedes_previous=True,
         )
 
@@ -185,10 +180,11 @@ def test_live_voice_session_delegation_ack_and_supersede():
 
                 non_start = [m for m in received if m["type"] != "session.start"]
                 assert non_start[0]["type"] == "session.thinking.append"
-                assert non_start[0]["content"] == ""
+                assert (
+                    non_start[0]["content"]
+                    == "Started backend task del_1: Check what is blocking the auth PR"
+                )
                 assert non_start[0]["delegation_id"] == "del_1"
-                assert non_start[1]["type"] == "session.commentary.append"
-                assert non_start[1]["content"] == "Checking GitHub for the auth PR."
 
                 await voice._handle_delegation("del_2")
                 assert voice.is_stale("del_1") is True
@@ -199,11 +195,8 @@ def test_live_voice_session_delegation_ack_and_supersede():
                 ok_res = await voice.speak("Slack PR is approved.", delegation_id="del_2")
                 assert ok_res["spoken"] is True
 
-                mode_res = await voice.set_mode("hype")
-                assert mode_res == {"mode": "hype"}
-
                 await asyncio.sleep(0.05)
-                assert voice.stats["acked_appends"] >= 5
+                assert voice.stats["acked_appends"] >= 3
                 await voice.close()
 
     asyncio.run(run())
@@ -268,5 +261,41 @@ def test_sidecar_send_chat_drops_stale_delegation(tmp_path):
         plain = await sidecar.send_chat("no id")
         assert plain == {"sent": True}
         assert rec.sent == ["new links", "no id"]
+
+    asyncio.run(run())
+
+
+def test_delegation_payload_omits_raw_transcript_and_includes_context(tmp_path):
+    from stevin_zoom.app import Recording
+    from stevin_zoom.config import Config, Subscription
+
+    async def run():
+        cfg = Config(
+            data_dir=tmp_path,
+            subscriptions=[
+                Subscription(event="delegation", url="https://example.com/hook", key_env="K")
+            ],
+        )
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": "test-el"}):
+            rec = Recording(cfg, "https://zoom.us/j/123")
+        rec.meeting.transcript.add_chat(1.0, "Yuandong", "raw noisy transcript line")
+        captured: list[dict] = []
+
+        async def fake_publish(client, targets, payload, key):
+            captured.append(payload)
+            return [True]
+
+        intent = DelegationIntent(
+            speaker="Yuandong",
+            task="Post in Slack #team asking why Linear disconnects.",
+            context="Linear MCP is in pending review (tools_changed).",
+        )
+        with patch("stevin_zoom.app.webhook.publish", new=fake_publish):
+            await rec._dispatch_delegation("del_clean", intent)
+
+        assert len(captured) == 1
+        assert "recent_transcript" not in captured[0]
+        assert captured[0]["task"] == intent.task
+        assert captured[0]["context"] == intent.context
 
     asyncio.run(run())

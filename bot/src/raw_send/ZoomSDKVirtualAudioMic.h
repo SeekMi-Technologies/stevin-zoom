@@ -18,7 +18,18 @@
 class ZoomSDKVirtualAudioMic : public ZOOMSDK::IZoomSDKVirtualAudioMicEvent {
     static constexpr int kSampleRate = 16000;
     static constexpr size_t kChunkBytes = 640;  // 20 ms of 16 kHz mono PCM16
-    static constexpr size_t kMaxBufferBytes = kSampleRate * 2 * 30;  // cap at 30 s
+    static constexpr size_t kSilenceTrimBytes = kSampleRate * 2 / 10;  // trim leading silence above 100 ms
+    static constexpr size_t kMaxBufferBytes = kSampleRate * 2 * 30;  // hard cap at 30 s so speech bursts are never clipped
+
+    static bool isSilentFront(const std::deque<char>& buf) {
+        if (buf.size() < kChunkBytes) return false;
+        for (size_t i = 0; i < kChunkBytes; i += 2) {
+            int16_t sample = static_cast<int16_t>(
+                static_cast<uint8_t>(buf[i]) | (static_cast<uint16_t>(static_cast<uint8_t>(buf[i + 1])) << 8));
+            if (sample > 16 || sample < -16) return false;
+        }
+        return true;
+    }
 
     std::mutex m_mutex;
     std::condition_variable m_cv;
@@ -138,6 +149,9 @@ public:
                 }
             }
             m_buffer.insert(m_buffer.end(), data, data + even);
+            while (m_buffer.size() > kSilenceTrimBytes + kChunkBytes && isSilentFront(m_buffer)) {
+                m_buffer.erase(m_buffer.begin(), m_buffer.begin() + static_cast<std::ptrdiff_t>(kChunkBytes));
+            }
         }
         m_cv.notify_one();
     }
