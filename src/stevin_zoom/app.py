@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 
 from . import botlink, config, webhook
+from .avatar import OUT_H, OUT_W, DogeDeskAvatar
 from .live import DelegationIntent, LiveVoice
 from .meeting import Meeting
 from .transcriber import SpeakerTranscriber
@@ -80,27 +81,65 @@ class Recording:
         self.left = asyncio.Event()
         self._writer: asyncio.StreamWriter | None = None
         self.voice: LiveVoice | None = None
-        self._audio_lock = asyncio.Lock()
+        self._avatar: DogeDeskAvatar | None = None
+        self._avatar_task: asyncio.Task[None] | None = None
+        self._write_lock = asyncio.Lock()
         self._voice_lock = asyncio.Lock()
 
     async def _command(self, command: dict) -> bool:
         if self._writer is None or not self.joined.is_set():
             return False
-        self._writer.write(botlink.encode_command(command))
-        await self._writer.drain()
+        async with self._write_lock:
+            if self._writer is None:
+                return False
+            self._writer.write(botlink.encode_command(command))
+            await self._writer.drain()
         return True
 
     async def _send_audio_out(self, pcm: bytes) -> None:
+        if self._avatar is not None:
+            self._avatar.feed_audio(pcm)
         if self._writer is None or not self.joined.is_set():
             return
-        async with self._audio_lock:
+        async with self._write_lock:
             if self._writer is None:
                 return
             self._writer.write(botlink.encode_audio_out(pcm))
             await self._writer.drain()
 
+    async def _send_video_out(self, width: int, height: int, i420: bytes) -> None:
+        if self._writer is None or not self.joined.is_set():
+            return
+        async with self._write_lock:
+            if self._writer is None:
+                return
+            self._writer.write(botlink.encode_video_out(width, height, i420))
+            await self._writer.drain()
+
+    async def _avatar_loop(self, avatar: DogeDeskAvatar) -> None:
+        try:
+            while self.voice is not None and self.voice.active:
+                active = len(self.voice._active_delegations)
+                avatar.set_working(active)
+                frame = avatar.render_i420()
+                await self._send_video_out(OUT_W, OUT_H, frame)
+                await asyncio.sleep(1 / 12)
+        except asyncio.CancelledError:
+            return
+        except OSError:
+            return
+        if self._avatar is avatar:
+            self._avatar = None
+        try:
+            await self._command({"type": "video_mute", "muted": True})
+        except OSError:
+            pass
+
     async def send_chat(self, text: str) -> bool:
-        return await self._command({"type": "send_chat", "text": text})
+        ok = await self._command({"type": "send_chat", "text": text})
+        if ok and self._avatar is not None:
+            self._avatar.flash_chat_sent()
+        return ok
 
     async def start_voice(self, *, voice_name: str = "") -> dict:
         async with self._voice_lock:
@@ -126,13 +165,26 @@ class Recording:
             )
             await live.start()
             self.voice = live
+            self._avatar = DogeDeskAvatar()
+            await self._send_video_out(OUT_W, OUT_H, self._avatar.render_i420())
+            self._avatar_task = asyncio.create_task(self._avatar_loop(self._avatar))
             await self._command({"type": "mic_mute", "muted": False})
+            await self._command({"type": "video_mute", "muted": False})
             return live.stats
 
     async def stop_voice(self) -> dict:
         async with self._voice_lock:
+            if self._avatar_task is not None:
+                task, self._avatar_task = self._avatar_task, None
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            self._avatar = None
             try:
                 await self._command({"type": "mic_mute", "muted": True})
+                await self._command({"type": "video_mute", "muted": True})
             except OSError:
                 pass
             if self.voice is not None:
@@ -154,6 +206,8 @@ class Recording:
         targets = self.settings.subscribers("delegation")
         if not targets:
             log.info("delegation %s (%s): no subscribers configured", delegation_id, intent.task)
+            if self.voice is not None:
+                self.voice._active_delegations.pop(delegation_id, None)
             return
         payload = {
             "event": "delegation",
