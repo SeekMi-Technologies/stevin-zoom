@@ -17,6 +17,7 @@
 
 class ZoomSDKVirtualVideoSource : public ZOOMSDK::IZoomSDKVideoSource {
     std::mutex m_mutex;
+    std::mutex m_sendMutex;
     std::condition_variable m_cv;
     ZOOMSDK::IZoomSDKVideoSender* m_sender = nullptr;
     bool m_sending = false;
@@ -33,7 +34,6 @@ class ZoomSDKVirtualVideoSource : public ZOOMSDK::IZoomSDKVideoSource {
         uint64_t lastSentSeq = 0;
         uint64_t sentFrames = 0;
         for (;;) {
-            ZOOMSDK::IZoomSDKVideoSender* sender = nullptr;
             int w = 0;
             int h = 0;
             {
@@ -46,15 +46,24 @@ class ZoomSDKVirtualVideoSource : public ZOOMSDK::IZoomSDKVideoSource {
                 });
                 if (m_stop) return;
                 if (!m_sending || !m_sender || m_latestFrame.empty()) continue;
-                sender = m_sender;
                 w = m_width;
                 h = m_height;
                 frame = m_latestFrame;
                 lastSentSeq = m_frameSeq;
             }
 
-            auto err = sender->sendVideoFrame(
-                frame.data(), w, h, static_cast<int>(frame.size()), 0);
+            ZOOMSDK::SDKError err = ZOOMSDK::SDKERR_SUCCESS;
+            {
+                std::lock_guard sendLock(m_sendMutex);
+                ZOOMSDK::IZoomSDKVideoSender* sender = nullptr;
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (m_stop || !m_sending || !m_sender) continue;
+                    sender = m_sender;
+                }
+                err = sender->sendVideoFrame(
+                    frame.data(), w, h, static_cast<int>(frame.size()), 0);
+            }
             if (err != ZOOMSDK::SDKERR_SUCCESS) {
                 static int loggedErrors = 0;
                 if (loggedErrors < 10) {
@@ -111,12 +120,14 @@ public:
     }
 
     void onStopSend() override {
+        std::lock_guard sendLock(m_sendMutex);
         std::lock_guard lock(m_mutex);
         m_sending = false;
         Log::info("virtual camera stopped");
     }
 
     void onUninitialized() override {
+        std::lock_guard sendLock(m_sendMutex);
         std::lock_guard lock(m_mutex);
         m_sending = false;
         m_sender = nullptr;
