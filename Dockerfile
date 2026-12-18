@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev libx11-dev libx11-xcb1 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
     libxcb-shape0 libxcb-shm0 libxcb-xfixes0 libxcb-xtest0 libxfixes3 linux-libc-dev \
     libasound2t64 libasound2-plugins alsa-utils pulseaudio pulseaudio-utils \
-    fonts-dejavu-core python3 python3-venv tini \
+    fonts-dejavu-core fonts-noto-cjk python3 python3-venv tini \
     && rm -rf /var/lib/apt/lists/*
 
 RUN git clone --depth 1 https://github.com/Microsoft/vcpkg.git /opt/vcpkg \
