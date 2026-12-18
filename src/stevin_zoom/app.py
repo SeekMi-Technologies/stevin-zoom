@@ -17,6 +17,7 @@ from .live import DelegationIntent, LiveVoice
 from .meeting import Meeting
 from .transcriber import SpeakerTranscriber
 from .transcript import Transcript, fit
+from .video import CanvasVideoTrack, VideoCanvas
 
 log = logging.getLogger("stevin_zoom")
 ZOOM_SAMPLE_RATE = 32_000
@@ -82,6 +83,9 @@ class Recording:
         self.voice: LiveVoice | None = None
         self._audio_lock = asyncio.Lock()
         self._voice_lock = asyncio.Lock()
+        self._video = VideoCanvas()
+        self._video_layout_key: tuple = ("none",)
+        self._video_watch_task: asyncio.Task | None = None
 
     async def _command(self, command: dict) -> bool:
         if self._writer is None or not self.joined.is_set():
@@ -130,20 +134,59 @@ class Recording:
             )
             await live.start()
             self.voice = live
+            self._video.set_participants(self.meeting.participants)
+            self._video_layout_key = ("none",)
             await self._command({"type": "mic_mute", "muted": False})
+            if self.settings.live_video:
+                await self._command({"type": "video_subscribe", "enabled": True})
+                self._video_watch_task = asyncio.create_task(self._watch_video_expiry())
             return live.stats
 
     async def stop_voice(self) -> dict:
         async with self._voice_lock:
+            if self._video_watch_task is not None:
+                self._video_watch_task.cancel()
+                self._video_watch_task = None
+            try:
+                await self._command({"type": "video_subscribe", "enabled": False})
+            except OSError:
+                pass
             try:
                 await self._command({"type": "mic_mute", "muted": True})
             except OSError:
                 pass
+            self._video.clear()
+            self._video_layout_key = ("none",)
             if self.voice is not None:
                 log.info("stopping voice: %s", self.voice.stats)
                 voice, self.voice = self.voice, None
                 await voice.close()
             return {"active": False}
+
+    async def _sync_video_track(self) -> None:
+        voice = self.voice
+        if voice is None or not voice.active:
+            return
+        key = self._video.layout_key()
+        if key == self._video_layout_key:
+            return
+        prev_had = self._video_layout_key[0] != "none"
+        now_has = key[0] != "none"
+        self._video_layout_key = key
+        if now_has and not prev_had:
+            track = CanvasVideoTrack(self._video, fps=self.settings.live_video_fps)
+            await voice.set_video_track(track)
+        elif prev_had and not now_has:
+            await voice.set_video_track(None)
+        await voice.update_context(self._video.describe_layout())
+
+    async def _watch_video_expiry(self) -> None:
+        try:
+            while self.voice and self.voice.active:
+                await asyncio.sleep(2.0)
+                await self._sync_video_track()
+        except asyncio.CancelledError:
+            pass
 
     async def speak(
         self, text: str, *, mode: str = "commentary", delegation_id: str | None = None
@@ -194,9 +237,17 @@ class Recording:
                     if self.voice and self.voice.active:
                         self.voice.push_audio(user_id, pcm)
                     continue
+                if kind == b"V":
+                    if self.settings.live_video and self.voice and self.voice.active:
+                        user_id, stream_kind, jpeg = botlink.decode_video(payload)
+                        if self._video.push_frame(user_id, stream_kind, jpeg):
+                            await self._sync_video_track()
+                    continue
                 event = json.loads(payload)
-                log.info("bot event: %s", event.get("type"))
-                if event.get("type") == "joined":
+                event_type = event.get("type")
+                if event_type not in ("active_speakers", "video_off"):
+                    log.info("bot event: %s", event_type)
+                if event_type == "joined":
                     self.joined.set()
                     await self.send_chat(
                         " ".join(filter(None, [self.settings.recording_notice, self.url]))
@@ -206,16 +257,30 @@ class Recording:
                             await self.start_voice()
                         except Exception:
                             log.exception("failed to start voice on join")
-                elif event.get("type") == "left":
+                elif event_type == "left":
                     break
+                elif event_type == "active_speakers":
+                    self._video.set_active_speakers(event.get("ids") or [])
+                elif event_type == "video_off":
+                    self._video.mark_video_off(
+                        int(event.get("user_id") or 0), int(event.get("kind") or 0)
+                    )
+                    await self._sync_video_track()
+                elif event_type == "share_state":
+                    self._video.set_share_state(
+                        bool(event.get("active")), int(event.get("user_id") or 0)
+                    )
+                    await self._sync_video_track()
                 else:
                     await self.meeting.on_event(event)
-                    if event.get("type") == "participants" and self.voice and self.voice.active:
-                        names = ", ".join(self.meeting.participants.values())
-                        count = len(self.meeting.participants)
-                        await self.voice.update_context(
-                            f"Current human participants ({count}): {names or 'none'}"
-                        )
+                    if event_type == "participants":
+                        self._video.set_participants(self.meeting.participants)
+                        if self.voice and self.voice.active:
+                            names = ", ".join(self.meeting.participants.values())
+                            count = len(self.meeting.participants)
+                            await self.voice.update_context(
+                                f"Current human participants ({count}): {names or 'none'}"
+                            )
         finally:
             await self.stop_voice()
             self._writer = None

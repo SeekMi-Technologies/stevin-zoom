@@ -44,6 +44,8 @@ class Config:
     live_model: str = "gpt-live-1.2"
     live_voice: str = "marin"
     live_speech_eagerness: str = "medium"
+    live_video: bool = True
+    live_video_fps: float = 1.5
     live_intent_model: str = "gpt-6-luna"
     subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
 
