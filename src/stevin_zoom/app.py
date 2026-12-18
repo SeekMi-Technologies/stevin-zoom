@@ -108,6 +108,9 @@ class Recording:
                 return {"error": "not in a meeting"}
             if self.voice and self.voice.active:
                 return self.voice.stats
+            if self.voice is not None:
+                stale, self.voice = self.voice, None
+                await stale.close()
             api_key = os.environ.get(self.settings.openai_key_env, "")
             if not api_key:
                 return {"error": f"{self.settings.openai_key_env} is not set"}
@@ -116,6 +119,7 @@ class Recording:
                 bot_name=self.settings.bot_name,
                 model=self.settings.live_model,
                 voice=voice_name or self.settings.live_voice,
+                speech_eagerness=self.settings.live_speech_eagerness,
                 intent_model=self.settings.live_intent_model,
                 topic=self.meeting.topic,
                 participants=list(self.meeting.participants.values()),
@@ -292,7 +296,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     join = commands.add_parser("join", help="join a meeting and record it until it ends")
     join.add_argument("url")
-    join.add_argument("--voice", action="store_true", help="enable GPT-Live 1.1 voice mode on join")
+    join.add_argument("--voice", action="store_true", help="enable GPT-Live 1.2 voice mode on join")
     commands.add_parser("serve", help="serve the MCP and transcript links; join on request")
     args = parser.parse_args()
     logging.basicConfig(

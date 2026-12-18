@@ -3,7 +3,13 @@ name = "stevin-zoom"
 version = "0.1.0"
 description = "Zoom meeting sidecar for Stevin"
 requires-python = ">=3.12,<3.13"
-dependencies = ["httpx==0.28.1", "mcp==1.30.0", "uvicorn==0.55.0", "websockets==15.0.1"]
+dependencies = [
+    "aiortc==1.17.2",
+    "httpx==0.28.1",
+    "mcp==1.30.0",
+    "uvicorn==0.55.0",
+    "websockets==15.0.1",
+]
 
 [project.optional-dependencies]
 dev = ["pytest==8.4.2", "ruff==0.13.3"]
