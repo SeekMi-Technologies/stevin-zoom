@@ -108,6 +108,9 @@ class Recording:
                 return {"error": "not in a meeting"}
             if self.voice and self.voice.active:
                 return self.voice.stats
+            if self.voice is not None:
+                stale, self.voice = self.voice, None
+                await stale.close()
             api_key = os.environ.get(self.settings.openai_key_env, "")
             if not api_key:
                 return {"error": f"{self.settings.openai_key_env} is not set"}

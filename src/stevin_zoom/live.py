@@ -618,6 +618,8 @@ class LiveVoice:
         elif kind == "session.closed":
             self.active = False
             self._closed.set()
+            if not self._closing:
+                asyncio.create_task(self.close())
         elif kind == "error":
             err = event.get("error", event)
             self._last_error = str(err)
@@ -718,7 +720,7 @@ class LiveVoice:
         self._closing = True
         self.active = False
         self._video_active = False
-        if self._dc is not None and self._dc.readyState == "open":
+        if self._dc is not None and self._dc.readyState == "open" and not self._closed.is_set():
             try:
                 await self._send({"type": "session.close"})
                 await asyncio.wait_for(self._closed.wait(), timeout=5.0)
