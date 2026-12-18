@@ -141,4 +141,12 @@ public:
         uint32_t id = htonl(userId);
         frame('A', reinterpret_cast<const char*>(&id), 4, pcm, length);
     }
+
+    void video(uint32_t userId, uint8_t kind, const char* jpeg, size_t length) {
+        char head[5];
+        uint32_t id = htonl(userId);
+        std::memcpy(head, &id, 4);
+        head[4] = static_cast<char>(kind);
+        frame('V', head, sizeof(head), jpeg, length);
+    }
 };
