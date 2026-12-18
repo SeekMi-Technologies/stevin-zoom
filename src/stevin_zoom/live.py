@@ -1,16 +1,16 @@
-"""GPT-Live 1.1 voice participant for Zoom meetings.
+"""GPT-Live 1.2 voice participant for Zoom meetings over server-side WebRTC.
 
 Runs completely inside stevin-zoom: streams mixed 16 kHz PCM16 room audio to OpenAI's
-primary Live WebSocket, plays returned 16 kHz PCM16 audio into the bot's virtual mic,
-tidies delegations with gpt-6-luna (reasoning.effort="none"), and exposes speak()
-for the Stevin harness.
+Live WebRTC transport (`POST /v1/live/sessions`), negotiates a sendonly H.264 video
+transceiver ready for live video tracks via `set_video_track()`, plays returned audio
+resampled to 16 kHz PCM16 into the bot's virtual mic, tidies delegations with
+gpt-6-luna (reasoning.effort="none"), and exposes speak() for the Stevin harness.
 """
 
 from __future__ import annotations
 
 import array
 import asyncio
-import base64
 import json
 import logging
 import sys
@@ -18,19 +18,29 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from fractions import Fraction
 
+import av
 import httpx
-import websockets
+from aiortc import (
+    MediaStreamTrack,
+    RTCPeerConnection,
+    RTCRtpSender,
+    RTCRtpTransceiver,
+    RTCSessionDescription,
+)
+from aiortc.mediastreams import MediaStreamError
 
 log = logging.getLogger(__name__)
 
-LIVE_WS_URL = "wss://api.openai.com/v1/live/sessions"
+LIVE_SESSIONS_URL = "https://api.openai.com/v1/live/sessions"
 RESPONSES_URL = "https://api.openai.com/v1/responses"
 LIVE_SAMPLE_RATE = 16_000
 CHUNK_SAMPLES = 320  # 20 ms at 16 kHz
 CHUNK_BYTES = CHUNK_SAMPLES * 2
 SILENCE_CHUNK = b"\x00" * CHUNK_BYTES
 MAX_APPEND_CHARS = 1_500  # stay safely under OpenAI's 500-token append limit
+DATA_CHANNEL_LABEL = "oai-events"
 
 INTENT_SCHEMA = {
     "type": "object",
@@ -72,7 +82,7 @@ class DelegationIntent:
 def build_instructions(
     bot_name: str, *, topic: str = "", participants: list[str] | None = None
 ) -> str:
-    """Voice-first, colleague-native gpt-live-1.1 system prompt."""
+    """Voice-first, colleague-native gpt-live-1.2 system prompt."""
     who = ", ".join(participants) if participants else "the team"
     meeting_line = f"Meeting topic: {topic}. " if topic else ""
     return (
@@ -221,6 +231,41 @@ class AudioMixer:
         return mixed.tobytes()
 
 
+class _MixerAudioTrack(MediaStreamTrack):
+    """Paced 20 ms 16 kHz mono PCM16 WebRTC audio track backed by AudioMixer."""
+
+    kind = "audio"
+
+    def __init__(self, mixer: AudioMixer) -> None:
+        super().__init__()
+        self._mixer = mixer
+        self._pts = 0
+        self._next_tick: float | None = None
+
+    async def recv(self) -> av.AudioFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+        loop = asyncio.get_running_loop()
+        if self._next_tick is None:
+            self._next_tick = loop.time()
+        else:
+            self._next_tick += 0.02
+            delay = self._next_tick - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            elif delay < -0.1:
+                self._next_tick = loop.time()
+
+        chunk = self._mixer.pop_chunk()
+        frame = av.AudioFrame(format="s16", layout="mono", samples=CHUNK_SAMPLES)
+        frame.sample_rate = LIVE_SAMPLE_RATE
+        frame.pts = self._pts
+        frame.time_base = Fraction(1, LIVE_SAMPLE_RATE)
+        frame.planes[0].update(chunk)
+        self._pts += CHUNK_SAMPLES
+        return frame
+
+
 async def tidy_delegation(
     client: httpx.AsyncClient,
     api_key: str,
@@ -291,15 +336,16 @@ def _extract_response_text(data: dict) -> str:
 
 
 class LiveVoice:
-    """One GPT-Live 1.1 WebSocket session attached to an active Zoom meeting."""
+    """One GPT-Live 1.2 WebRTC session attached to an active Zoom meeting."""
 
     def __init__(
         self,
         *,
         api_key: str,
         bot_name: str,
-        model: str = "gpt-live-1.1",
+        model: str = "gpt-live-1.2",
         voice: str = "marin",
+        speech_eagerness: str = "medium",
         intent_model: str = "gpt-6-luna",
         topic: str = "",
         participants: list[str] | None = None,
@@ -307,27 +353,34 @@ class LiveVoice:
         get_recent_transcript: Callable[[], str],
         on_audio_out: Callable[[bytes], Awaitable[None]],
         on_delegation: Callable[[str, DelegationIntent], Awaitable[None]],
-        ws_url: str = LIVE_WS_URL,
+        sessions_url: str = LIVE_SESSIONS_URL,
     ) -> None:
         self._api_key = api_key
         self.bot_name = bot_name
         self.model = model
         self.voice = voice
+        self.speech_eagerness = speech_eagerness
         self.intent_model = intent_model
         self._topic = topic
         self._participants = participants or []
         self._get_recent_transcript = get_recent_transcript
         self._on_audio_out = on_audio_out
         self._on_delegation = on_delegation
-        self._ws_url = ws_url
+        self._sessions_url = sessions_url
 
         self.mixer = AudioMixer(self_id=self_id)
         self.session_id = ""
         self.active = False
         self._closing = False
+        self._video_active = False
 
-        self._ws = None
+        self._pc: RTCPeerConnection | None = None
+        self._dc = None
+        self._audio_track: _MixerAudioTrack | None = None
+        self._video_transceiver: RTCRtpTransceiver | None = None
+        self._video_track: MediaStreamTrack | None = None
         self._http: httpx.AsyncClient | None = None
+        self._event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
         self._started = asyncio.Event()
         self._closed = asyncio.Event()
@@ -354,6 +407,8 @@ class LiveVoice:
             "session_id": self.session_id,
             "model": self.model,
             "voice": self.voice,
+            "speech_eagerness": self.speech_eagerness,
+            "video_active": self._video_active,
             "active_delegations": len(self._active_delegations),
             "acked_appends": len(self._acked_appends),
             "audio_in_bytes": self._audio_in_bytes,
@@ -364,83 +419,165 @@ class LiveVoice:
         }
 
     async def start(self) -> None:
-        self._http = httpx.AsyncClient(timeout=15.0)
-        self._ws = await websockets.connect(
-            self._ws_url,
-            additional_headers={"Authorization": f"Bearer {self._api_key}"},
-            max_size=None,
-        )
-        await self._send(
-            {
-                "type": "session.start",
-                "session": {
-                    "model": self.model,
-                    "instructions": build_instructions(
-                        self.bot_name, topic=self._topic, participants=self._participants
-                    ),
-                    "audio": {
-                        "format": {"type": "audio/pcm", "rate": LIVE_SAMPLE_RATE},
-                        "output": {"voice": self.voice},
-                    },
-                    "delegation": {"type": "client"},
-                },
-            }
-        )
-        recv_task = asyncio.create_task(self._recv_loop(), name="live-recv")
-        self._tasks.append(recv_task)
+        self._http = httpx.AsyncClient(timeout=20.0)
+        pc = RTCPeerConnection()
+        self._pc = pc
+
+        self._audio_track = _MixerAudioTrack(self.mixer)
+        pc.addTrack(self._audio_track)
+
+        # Negotiate a sendonly H.264 video transceiver upfront so video can be toggled
+        # mid-call via replaceTrack() without renegotiation or restarting the session.
+        self._video_transceiver = pc.addTransceiver("video", direction="sendonly")
+        video_caps = RTCRtpSender.getCapabilities("video")
+        if video_caps is not None:
+            h264_codecs = [c for c in video_caps.codecs if c.mimeType.lower() == "video/h264"]
+            if h264_codecs:
+                self._video_transceiver.setCodecPreferences(h264_codecs)
+
+        dc = pc.createDataChannel(DATA_CHANNEL_LABEL)
+        self._dc = dc
+
+        @dc.on("message")
+        def on_message(raw: str | bytes) -> None:
+            try:
+                text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                self._event_queue.put_nowait(json.loads(text))
+            except Exception:
+                log.warning("failed to parse GPT-Live data-channel message", exc_info=True)
+
+        @dc.on("close")
+        def on_dc_close() -> None:
+            self.active = False
+            self._closed.set()
+            self._event_queue.put_nowait(None)
+
+        @pc.on("track")
+        def on_track(track: MediaStreamTrack) -> None:
+            if track.kind == "audio":
+                self._tasks.append(
+                    asyncio.create_task(self._consume_remote_audio(track), name="live-audio-out")
+                )
+
+        @pc.on("connectionstatechange")
+        def on_conn_state() -> None:
+            state = pc.connectionState
+            log.info("GPT-Live WebRTC connection state: %s", state)
+            if state in ("failed", "closed"):
+                self.active = False
+                self._closed.set()
+                self._event_queue.put_nowait(None)
+
+        offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        await self._wait_ice_gathering(pc)
+
+        session_cfg: dict = {
+            "model": self.model,
+            "instructions": build_instructions(
+                self.bot_name, topic=self._topic, participants=self._participants
+            ),
+            "audio": {"output": {"voice": self.voice}},
+            "speech_eagerness": self.speech_eagerness,
+            "delegation": {"type": "client"},
+        }
+        payload = {
+            "session": session_cfg,
+            "transport": {"type": "webrtc", "sdp": pc.localDescription.sdp},
+        }
         try:
+            response = await self._http.post(
+                self._sessions_url,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+            self.session_id = data.get("session", {}).get("id", "") or self.session_id
+            answer_sdp = data["transport"]["sdp"]
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=answer_sdp, type="answer"))
+
+            self._tasks.append(asyncio.create_task(self._event_loop(), name="live-events"))
             await asyncio.wait_for(self._started.wait(), timeout=20.0)
-        except TimeoutError:
+        except Exception:
             await self.close()
-            raise RuntimeError("timed out waiting for GPT-Live session.started") from None
+            raise
+
         self.active = True
-        self._tasks.append(asyncio.create_task(self._audio_loop(), name="live-audio"))
         log.info(
-            "GPT-Live session started: %s (model=%s, voice=%s)",
+            "GPT-Live WebRTC session started: %s (model=%s, voice=%s, eagerness=%s)",
             self.session_id,
             self.model,
             self.voice,
+            self.speech_eagerness,
         )
 
-    async def _send(self, payload: dict) -> None:
-        if self._ws is None:
+    @staticmethod
+    async def _wait_ice_gathering(pc: RTCPeerConnection, timeout: float = 5.0) -> None:
+        if pc.iceGatheringState == "complete":
             return
-        await self._ws.send(json.dumps(payload, ensure_ascii=False))
+        done = asyncio.Event()
 
-    async def _audio_loop(self) -> None:
-        loop = asyncio.get_running_loop()
-        next_tick = loop.time()
+        @pc.on("icegatheringstatechange")
+        def on_ice() -> None:
+            if pc.iceGatheringState == "complete":
+                done.set()
+
+        if pc.iceGatheringState == "complete":
+            return
         try:
-            while self.active and self._ws is not None:
-                chunk = self.mixer.pop_chunk()
-                await self._send(
-                    {
-                        "type": "session.input_audio.append",
-                        "audio": base64.b64encode(chunk).decode("ascii"),
-                    }
-                )
-                next_tick += 0.02
-                delay = next_tick - loop.time()
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                elif delay < -0.1:
-                    next_tick = loop.time()
+            await asyncio.wait_for(done.wait(), timeout=timeout)
+        except TimeoutError:
+            log.warning(
+                "ICE gathering timed out after %.1fs; proceeding with gathered SDP", timeout
+            )
+
+    async def set_video_track(self, track: MediaStreamTrack | None) -> None:
+        """Attach or detach a live video track without renegotiating the WebRTC session."""
+        if self._video_transceiver is None:
+            raise RuntimeError("video transceiver is not initialized")
+        prev = self._video_track
+        self._video_transceiver.sender.replaceTrack(track)
+        self._video_track = track
+        self._video_active = track is not None
+        if prev is not None and prev is not track:
+            prev.stop()
+
+    async def _consume_remote_audio(self, track: MediaStreamTrack) -> None:
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=LIVE_SAMPLE_RATE)
+        try:
+            while True:
+                frame = await track.recv()
+                for resampled in resampler.resample(frame):
+                    pcm = bytes(resampled.planes[0])[: resampled.samples * 2]
+                    if pcm:
+                        self._audio_out_bytes += len(pcm)
+                        await self._on_audio_out(pcm)
+        except MediaStreamError:
+            pass
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("GPT-Live audio send loop failed")
+            if not self._closing:
+                log.exception("GPT-Live remote audio loop failed")
 
-    async def _recv_loop(self) -> None:
-        assert self._ws is not None
+    async def _send(self, payload: dict) -> None:
+        if self._dc is None or self._dc.readyState != "open":
+            return
+        self._dc.send(json.dumps(payload, ensure_ascii=False))
+
+    async def _event_loop(self) -> None:
         try:
-            async for raw in self._ws:
-                event = json.loads(raw)
+            while True:
+                event = await self._event_queue.get()
+                if event is None:
+                    break
                 await self._handle_event(event)
         except asyncio.CancelledError:
             raise
         except Exception:
             if not self._closing:
-                log.exception("GPT-Live receive loop ended")
+                log.exception("GPT-Live event loop ended")
         finally:
             self.active = False
             self._closed.set()
@@ -448,14 +585,12 @@ class LiveVoice:
     async def _handle_event(self, event: dict) -> None:
         kind = event.get("type", "")
         if kind == "session.started":
-            self.session_id = event.get("session", {}).get("id", "") or event.get("session_id", "")
+            self.session_id = (
+                event.get("session", {}).get("id", "")
+                or event.get("session_id", "")
+                or self.session_id
+            )
             self._started.set()
-        elif kind == "session.output_audio.delta":
-            delta = event.get("delta", "")
-            if delta:
-                pcm = base64.b64decode(delta)
-                self._audio_out_bytes += len(pcm)
-                await self._on_audio_out(pcm)
         elif kind == "session.input_transcript.delta":
             delta = event.get("delta", "")
             if delta:
@@ -559,7 +694,7 @@ class LiveVoice:
             return {"error": f"invalid mode {mode!r}; expected 'commentary' or 'thinking'"}
         if self.is_stale(delegation_id):
             return {"dropped": True, "reason": "superseded delegation"}
-        if not self.active or self._ws is None:
+        if not self.active or self._dc is None or self._dc.readyState != "open":
             return {"spoken": False, "reason": "voice inactive"}
         log.info("speak(%s, delegation=%s, chars=%d)", mode, delegation_id, len(text))
         chunks = [
@@ -573,7 +708,7 @@ class LiveVoice:
         return {"spoken": True, "mode": mode, "event_ids": event_ids}
 
     async def update_context(self, text: str) -> None:
-        if self.active and self._ws is not None and text.strip():
+        if self.active and self._dc is not None and self._dc.readyState == "open" and text.strip():
             try:
                 await self._append("thinking", text[:MAX_APPEND_CHARS], delegation_id=None)
             except Exception:
@@ -582,17 +717,28 @@ class LiveVoice:
     async def close(self) -> None:
         self._closing = True
         self.active = False
-        if self._ws is not None:
+        self._video_active = False
+        if self._dc is not None and self._dc.readyState == "open":
             try:
                 await self._send({"type": "session.close"})
                 await asyncio.wait_for(self._closed.wait(), timeout=5.0)
             except Exception:
                 pass
+        if self._video_track is not None:
+            self._video_track.stop()
+            self._video_track = None
+        if self._audio_track is not None:
+            self._audio_track.stop()
+            self._audio_track = None
+        if self._pc is not None:
             try:
-                await self._ws.close()
+                await self._pc.close()
             except Exception:
                 pass
-            self._ws = None
+            self._pc = None
+        self._dc = None
+        self._video_transceiver = None
+        self._event_queue.put_nowait(None)
         for task in self._tasks:
             if not task.done():
                 task.cancel()

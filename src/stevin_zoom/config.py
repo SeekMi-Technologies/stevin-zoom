@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 EVENTS = ("meeting_ended", "delegation")
+SPEECH_EAGERNESS = ("low", "medium", "high")
 
 
 @dataclass(frozen=True)
@@ -40,8 +41,9 @@ class Config:
     port: int = 8080
     link_days: int = 30
     openai_key_env: str = "OPENAI_API_KEY"
-    live_model: str = "gpt-live-1.1"
+    live_model: str = "gpt-live-1.2"
     live_voice: str = "marin"
+    live_speech_eagerness: str = "medium"
     live_intent_model: str = "gpt-6-luna"
     subscriptions: tuple[Subscription, ...] = field(default_factory=tuple)
 
@@ -66,4 +68,9 @@ def load(path: Path) -> Config:
             raw[key] = tuple(raw[key])
     if "data_dir" in raw:
         raw["data_dir"] = Path(raw["data_dir"])
+    if "live_speech_eagerness" in raw and raw["live_speech_eagerness"] not in SPEECH_EAGERNESS:
+        raise ValueError(
+            f"unknown live_speech_eagerness {raw['live_speech_eagerness']!r}; "
+            f"expected one of {SPEECH_EAGERNESS}"
+        )
     return Config(**raw, subscriptions=subscriptions)
