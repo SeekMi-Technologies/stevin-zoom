@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import base64
 import json
 import logging
 import sys
@@ -292,12 +293,17 @@ async def tidy_delegation(
     recent_transcript: str,
     live_tail: str,
     active_tasks: list[str],
+    *,
+    screen_jpeg: bytes | None = None,
 ) -> DelegationIntent:
     """Use gpt-6-luna (reasoning.effort='none') to extract a clean task and meeting context."""
     prompt = (
         f"You are preparing a backend request for {bot_name}, a sharp teammate in a Zoom call. "
-        "Read the recent speaker-labelled transcript and the raw live ASR tail.\n"
-        "- Produce a clear, self-contained `task` for the backend agent.\n"
+        "Read the recent speaker-labelled transcript, the raw live ASR tail, and (when attached) "
+        "the current meeting screen image.\n"
+        "- Produce a clear, self-contained `task` for the backend agent. If an image of the "
+        "shared screen is attached, pull exact visible identifiers (PR numbers, Linear issue "
+        "IDs, repo/file paths, error messages) from it.\n"
         "- Produce `context`: 1-2 clean sentences summarizing only the relevant meeting context "
         "(names, PR/issue numbers, decisions) the backend agent needs. Never copy raw transcript "
         "lines. Leave `context` empty if `task` is already self-contained.\n"
@@ -311,11 +317,24 @@ async def tidy_delegation(
         f"Recent transcript:\n{recent_transcript or '(none)'}\n\n"
         f"Latest live ASR tail:\n{live_tail or '(none)'}"
     )
+    if screen_jpeg:
+        b64 = base64.b64encode(screen_jpeg).decode("ascii")
+        input_payload: str | list[dict] = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": user_body},
+                    {"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"},
+                ],
+            }
+        ]
+    else:
+        input_payload = user_body
     body = {
         "model": model,
         "reasoning": {"effort": "none"},
         "instructions": prompt,
-        "input": user_body,
+        "input": input_payload,
         "text": {
             "format": {
                 "type": "json_schema",
@@ -369,6 +388,7 @@ class LiveVoice:
         participants: list[str] | None = None,
         self_id: int = 0,
         get_recent_transcript: Callable[[], str],
+        get_latest_frame: Callable[[], bytes | None] | None = None,
         on_audio_out: Callable[[bytes], Awaitable[None]],
         on_delegation: Callable[[str, DelegationIntent], Awaitable[None]],
         sessions_url: str = LIVE_SESSIONS_URL,
@@ -382,6 +402,7 @@ class LiveVoice:
         self._topic = topic
         self._participants = participants or []
         self._get_recent_transcript = get_recent_transcript
+        self._get_latest_frame = get_latest_frame
         self._on_audio_out = on_audio_out
         self._on_delegation = on_delegation
         self._sessions_url = sessions_url
@@ -658,6 +679,7 @@ class LiveVoice:
                 recent,
                 live_tail,
                 list(self._active_delegations.values()),
+                screen_jpeg=self._get_latest_frame() if self._get_latest_frame else None,
             )
         except Exception:
             log.exception("gpt-6-luna intent step failed; falling back to raw ASR tail")

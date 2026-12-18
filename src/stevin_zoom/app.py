@@ -129,6 +129,7 @@ class Recording:
                 participants=list(self.meeting.participants.values()),
                 self_id=self.meeting.self_id,
                 get_recent_transcript=self.meeting.recent_transcript,
+                get_latest_frame=self._video.snapshot_jpeg,
                 on_audio_out=self._send_audio_out,
                 on_delegation=self._dispatch_delegation,
             )

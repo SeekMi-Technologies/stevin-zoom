@@ -1,11 +1,13 @@
 import asyncio
 import io
+import json
 import struct
 
+import httpx
 from PIL import Image
 
 from stevin_zoom import botlink
-from stevin_zoom.live import build_instructions
+from stevin_zoom.live import build_instructions, tidy_delegation
 from stevin_zoom.video import (
     BORDER_SPEAKER,
     CANVAS_HEIGHT,
@@ -125,3 +127,46 @@ def test_instructions_include_live_video_guidance():
     assert "Seeing the room (live video):" in prompt
     assert "green border" in prompt
     assert "shared screen" in prompt
+
+
+def test_tidy_delegation_attaches_screen_snapshot():
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "output_text": json.dumps(
+                    {
+                        "speaker": "Yuandong",
+                        "task": "[background] Check PR #42 TimeoutError in auth.py",
+                        "context": "Visible on Yuandong's shared screen.",
+                        "supersedes_previous": False,
+                    }
+                )
+            },
+        )
+
+    async def scenario():
+        canvas = VideoCanvas()
+        canvas.push_frame(1, STREAM_SHARE, _jpeg((240, 240, 240)))
+        snap = canvas.snapshot_jpeg()
+        assert snap is not None
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            intent = await tidy_delegation(
+                client,
+                "test-key",
+                "gpt-6-luna",
+                "Stevin",
+                "",
+                "look at this failure",
+                [],
+                screen_jpeg=snap,
+            )
+        assert "PR #42" in intent.task
+        assert len(captured) == 1
+        content = captured[0]["input"][0]["content"]
+        assert any(part.get("type") == "input_image" for part in content)
+
+    asyncio.run(scenario())

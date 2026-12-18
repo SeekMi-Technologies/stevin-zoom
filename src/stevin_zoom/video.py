@@ -345,6 +345,15 @@ class VideoCanvas:
             )
         return canvas
 
+    def snapshot_jpeg(self, *, quality: int = 80) -> bytes | None:
+        """Encode the current composite frame as JPEG for visual delegation intent extraction."""
+        img = self.render()
+        if img is None:
+            return None
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue()
+
 
 class CanvasVideoTrack(MediaStreamTrack):
     """Paced low-fps WebRTC video track backed by VideoCanvas."""
