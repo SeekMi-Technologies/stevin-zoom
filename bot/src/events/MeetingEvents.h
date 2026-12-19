@@ -3,11 +3,14 @@
 // Speaker, participant and chat events forwarded to the sidecar.
 
 #include <cstdlib>
+#include <functional>
 #include <string>
 
 #include "meeting_service_components/meeting_audio_interface.h"
 #include "meeting_service_components/meeting_chat_interface.h"
 #include "meeting_service_components/meeting_participants_ctrl_interface.h"
+#include "meeting_service_components/meeting_sharing_interface.h"
+#include "meeting_service_components/meeting_video_interface.h"
 
 #include "../BotLink.h"
 
@@ -59,12 +62,20 @@ public:
 
 class ParticipantEvents : public ZOOMSDK::IMeetingParticipantsCtrlEvent {
     ZOOMSDK::IMeetingParticipantsController* m_participants;
+    std::function<void()> m_onChanged;
 public:
-    explicit ParticipantEvents(ZOOMSDK::IMeetingParticipantsController* value) : m_participants(value) {}
+    explicit ParticipantEvents(
+        ZOOMSDK::IMeetingParticipantsController* value,
+        std::function<void()> onChanged = nullptr)
+        : m_participants(value), m_onChanged(std::move(onChanged)) {}
 
-    void onUserJoin(ZOOMSDK::IList<unsigned int>*, const zchar_t*) override { sendParticipants(m_participants); }
+    void onUserJoin(ZOOMSDK::IList<unsigned int>*, const zchar_t*) override {
+        sendParticipants(m_participants);
+        if (m_onChanged) m_onChanged();
+    }
     void onUserLeft(ZOOMSDK::IList<unsigned int>*, const zchar_t*) override {
         sendParticipants(m_participants);
+        if (m_onChanged) m_onChanged();
         // Nobody left to record: leave so the meeting can end and the notes go out.
         auto* ids = m_participants->GetParticipantsList();
         if (ids && ids->GetCount() <= 1) {
@@ -120,4 +131,53 @@ public:
     void onFileSendStart(ZOOMSDK::ISDKFileSender*) override {}
     void onFileReceived(ZOOMSDK::ISDKFileReceiver*) override {}
     void onFileTransferProgress(ZOOMSDK::SDKFileTransferInfo*) override {}
+};
+
+class VideoEvents : public ZOOMSDK::IMeetingVideoCtrlEvent {
+    std::function<void(unsigned int, ZOOMSDK::VideoStatus)> m_onStatus;
+public:
+    explicit VideoEvents(std::function<void(unsigned int, ZOOMSDK::VideoStatus)> onStatus)
+        : m_onStatus(std::move(onStatus)) {}
+
+    void onUserVideoStatusChange(unsigned int userId, ZOOMSDK::VideoStatus status) override {
+        if (m_onStatus) m_onStatus(userId, status);
+    }
+
+    void onSpotlightedUserListChangeNotification(ZOOMSDK::IList<unsigned int>*) override {}
+    void onHostRequestStartVideo(ZOOMSDK::IRequestStartVideoHandler*) override {}
+    void onActiveSpeakerVideoUserChanged(unsigned int) override {}
+    void onActiveVideoUserChanged(unsigned int) override {}
+    void onHostVideoOrderUpdated(ZOOMSDK::IList<unsigned int>*) override {}
+    void onLocalVideoOrderUpdated(ZOOMSDK::IList<unsigned int>*) override {}
+    void onFollowHostVideoOrderChanged(bool) override {}
+    void onUserVideoQualityChanged(ZOOMSDK::VideoConnectionQuality, unsigned int) override {}
+    void onVideoAlphaChannelStatusChanged(bool) override {}
+    void onCameraControlRequestReceived(
+        unsigned int,
+        ZOOMSDK::CameraControlRequestType,
+        ZOOMSDK::ICameraControlRequestHandler*) override {}
+    void onCameraControlRequestResult(
+        unsigned int, ZOOMSDK::CameraControlRequestResult) override {}
+};
+
+class ShareEvents : public ZOOMSDK::IMeetingShareCtrlEvent {
+    std::function<void(ZOOMSDK::ZoomSDKSharingSourceInfo)> m_onStatus;
+public:
+    explicit ShareEvents(std::function<void(ZOOMSDK::ZoomSDKSharingSourceInfo)> onStatus)
+        : m_onStatus(std::move(onStatus)) {}
+
+    void onSharingStatus(ZOOMSDK::ZoomSDKSharingSourceInfo shareInfo) override {
+        if (m_onStatus) m_onStatus(shareInfo);
+    }
+
+    void onFailedToStartShare() override {}
+    void onLockShareStatus(bool) override {}
+    void onShareContentNotification(ZOOMSDK::ZoomSDKSharingSourceInfo) override {}
+    void onMultiShareSwitchToSingleShareNeedConfirm(
+        ZOOMSDK::IShareSwitchMultiToSingleConfirmHandler*) override {}
+    void onShareSettingTypeChangedNotification(ZOOMSDK::ShareSettingType) override {}
+    void onSharedVideoEnded() override {}
+    void onVideoFileSharePlayError(ZOOMSDK::ZoomSDKVideoFileSharePlayError) override {}
+    void onOptimizingShareForVideoClipStatusChanged(
+        ZOOMSDK::ZoomSDKSharingSourceInfo) override {}
 };

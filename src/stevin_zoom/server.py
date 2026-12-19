@@ -302,7 +302,7 @@ def build(sidecar: Sidecar, token: str):
 
 
 def serve(settings: config.Config) -> int:
-    token = os.environ[settings.mcp_token_env]
+    token = os.environ[settings.mcp_token_env].strip()
     if len(token) < 24:
         raise SystemExit(f"{settings.mcp_token_env} must be at least 24 characters")
     sidecar = Sidecar(settings)

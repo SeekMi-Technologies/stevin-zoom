@@ -3,7 +3,9 @@
 
 #include <iostream>
 #include <chrono>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <sstream>
 
@@ -21,6 +23,7 @@
 #include "meeting_service_components/meeting_audio_interface.h"
 #include "meeting_service_components/meeting_chat_interface.h"
 #include "meeting_service_components/meeting_participants_ctrl_interface.h"
+#include "meeting_service_components/meeting_sharing_interface.h"
 #include "meeting_service_components/meeting_video_interface.h"
 #include "setting_service_interface.h"
 
@@ -29,6 +32,7 @@
 #include "events/MeetingReminderEvent.h"
 #include "events/MeetingRecordingCtrlEvent.h"
 
+#include "raw_record/VideoFrameDelegate.h"
 #include "raw_record/ZoomSDKRendererDelegate.h"
 #include "raw_record/ZoomSDKAudioRawDataDelegate.h"
 
@@ -56,8 +60,27 @@ class Zoom : public Singleton<Zoom> {
     ISettingService* m_settingService;
     IAuthService* m_authService;
 
-    IZoomSDKRenderer* m_videoHelper;
-    ZoomSDKRendererDelegate* m_renderDelegate;
+    IZoomSDKRenderer* m_videoHelper = nullptr;
+    ZoomSDKRendererDelegate* m_renderDelegate = nullptr;
+
+    struct VideoSub {
+        IZoomSDKRenderer* renderer = nullptr;
+        VideoFrameDelegate* delegate = nullptr;
+        uint32_t subscribeId = 0;
+    };
+    bool m_videoSubscribed = false;
+    bool m_videoEventsRegistered = false;
+    std::map<uint32_t, VideoSub> m_cameraSubs;
+    std::optional<VideoSub> m_shareSub;
+    uint32_t m_shareUserId = 0;
+
+    void syncCameraSubscriptions();
+    void syncShareSubscription();
+    void subscribeShareSource(uint32_t userId, uint32_t shareSourceId);
+    void clearShareSubscription();
+    void clearAllVideoSubscriptions();
+    void onUserVideoStatusChanged(uint32_t userId, VideoStatus status);
+    void onSharingStatusChanged(ZoomSDKSharingSourceInfo info);
 
     IZoomSDKAudioRawDataHelper* m_audioHelper = nullptr;
     ZoomSDKAudioRawDataDelegate* m_audioSource = nullptr;
@@ -136,6 +159,7 @@ public:
     void connectSidecar();
     SDKError sendChat(const string& text);
     SDKError setMicMuted(bool muted);
+    void setVideoSubscribed(bool enabled);
 
     static bool hasError(SDKError e, const string& action="");
 

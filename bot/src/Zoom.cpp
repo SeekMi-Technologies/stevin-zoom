@@ -188,6 +188,8 @@ SDKError Zoom::leave() {
 }
 
 SDKError Zoom::clean() {
+    clearAllVideoSubscriptions();
+
     if (m_meetingService)
         DestroyMeetingService(m_meetingService);
 
@@ -324,7 +326,9 @@ SDKError Zoom::startRawRecording() {
 
         err = audioController->SetEvent(new SpeakerEvents(participants));
         if (hasError(err, "listen for active speakers")) return err;
-        err = participants->SetEvent(new ParticipantEvents(participants));
+        err = participants->SetEvent(new ParticipantEvents(participants, [this]() {
+            if (m_videoSubscribed) syncCameraSubscriptions();
+        }));
         if (hasError(err, "listen for participants")) return err;
         err = chatController->SetEvent(new ChatEvents(participants));
         if (hasError(err, "listen for chat")) return err;
@@ -387,7 +391,210 @@ void Zoom::connectSidecar() {
             std::lock_guard lock(m_micMutex);
             if (m_virtualMic) m_virtualMic->clear();
         }
+        if (type->second.get<string>() == "video_subscribe") {
+            auto enabled = command.find("enabled");
+            bool value = enabled != command.end() && enabled->second.is<bool>() && enabled->second.get<bool>();
+            setVideoSubscribed(value);
+        }
     });
+}
+
+void Zoom::setVideoSubscribed(bool enabled) {
+    m_videoSubscribed = enabled;
+    if (!enabled) {
+        clearAllVideoSubscriptions();
+        return;
+    }
+    if (!m_meetingService) return;
+    if (!m_videoEventsRegistered) {
+        if (auto* videoCtrl = m_meetingService->GetMeetingVideoController()) {
+            auto err = videoCtrl->SetEvent(new VideoEvents([this](unsigned int uid, VideoStatus status) {
+                onUserVideoStatusChanged(uid, status);
+            }));
+            hasError(err, "listen for video status");
+        }
+        if (auto* shareCtrl = m_meetingService->GetMeetingShareController()) {
+            auto err = shareCtrl->SetEvent(new ShareEvents([this](ZoomSDKSharingSourceInfo info) {
+                onSharingStatusChanged(info);
+            }));
+            hasError(err, "listen for share status");
+        }
+        m_videoEventsRegistered = true;
+    }
+    syncCameraSubscriptions();
+    syncShareSubscription();
+}
+
+void Zoom::syncCameraSubscriptions() {
+    if (!m_videoSubscribed || !m_meetingService) return;
+    auto* participants = m_meetingService->GetMeetingParticipantsController();
+    if (!participants) return;
+    auto* list = participants->GetParticipantsList();
+    if (!list) return;
+
+    constexpr size_t kMaxCameras = 6;
+    const unsigned int self = selfId(participants);
+    std::map<uint32_t, bool> desired;
+    for (int i = 0; i < list->GetCount() && desired.size() < kMaxCameras; ++i) {
+        unsigned int uid = list->GetItem(i);
+        if (uid == 0 || uid == self) continue;
+        auto* user = participants->GetUserByUserID(uid);
+        if (!user || !user->IsVideoOn()) continue;
+        desired[uid] = true;
+    }
+
+    for (auto it = m_cameraSubs.begin(); it != m_cameraSubs.end();) {
+        if (desired.find(it->first) == desired.end()) {
+            if (it->second.renderer) {
+                it->second.renderer->unSubscribe();
+                destroyRenderer(it->second.renderer);
+            }
+            delete it->second.delegate;
+            BotLink::instance().event({
+                {"type", picojson::value(string("video_off"))},
+                {"user_id", picojson::value(static_cast<double>(it->first))},
+                {"kind", picojson::value(0.0)},
+            });
+            it = m_cameraSubs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (const auto& [uid, _] : desired) {
+        if (m_cameraSubs.find(uid) != m_cameraSubs.end()) continue;
+        auto* delegate = new VideoFrameDelegate(uid, 0, 480, 500, 75);
+        IZoomSDKRenderer* renderer = nullptr;
+        auto err = createRenderer(&renderer, delegate);
+        if (hasError(err, "create camera renderer") || !renderer) {
+            delete delegate;
+            continue;
+        }
+        renderer->setRawDataResolution(ZoomSDKResolution_360P);
+        err = renderer->subscribe(uid, RAW_DATA_TYPE_VIDEO);
+        if (hasError(err, "subscribe camera " + std::to_string(uid))) {
+            destroyRenderer(renderer);
+            delete delegate;
+            continue;
+        }
+        m_cameraSubs[uid] = VideoSub{renderer, delegate, uid};
+    }
+}
+
+void Zoom::syncShareSubscription() {
+    if (!m_videoSubscribed || !m_meetingService) return;
+    auto* shareCtrl = m_meetingService->GetMeetingShareController();
+    if (!shareCtrl) return;
+    auto* sharers = shareCtrl->GetViewableSharingUserList();
+    if (!sharers || sharers->GetCount() == 0) {
+        clearShareSubscription();
+        return;
+    }
+    for (int i = 0; i < sharers->GetCount(); ++i) {
+        unsigned int uid = sharers->GetItem(i);
+        auto* sources = shareCtrl->GetSharingSourceInfoList(uid);
+        if (!sources) continue;
+        for (int j = 0; j < sources->GetCount(); ++j) {
+            auto info = sources->GetItem(j);
+            if (info.shareSourceID != 0) {
+                subscribeShareSource(uid, info.shareSourceID);
+                return;
+            }
+        }
+    }
+}
+
+void Zoom::subscribeShareSource(uint32_t userId, uint32_t shareSourceId) {
+    if (m_shareSub && m_shareSub->subscribeId == shareSourceId && m_shareUserId == userId) {
+        return;
+    }
+    clearShareSubscription();
+    auto* delegate = new VideoFrameDelegate(userId, 1, 1280, 500, 82);
+    IZoomSDKRenderer* renderer = nullptr;
+    auto err = createRenderer(&renderer, delegate);
+    if (hasError(err, "create share renderer") || !renderer) {
+        delete delegate;
+        return;
+    }
+    renderer->setRawDataResolution(ZoomSDKResolution_720P);
+    err = renderer->subscribe(shareSourceId, RAW_DATA_TYPE_SHARE);
+    if (hasError(err, "subscribe share " + std::to_string(shareSourceId))) {
+        destroyRenderer(renderer);
+        delete delegate;
+        return;
+    }
+    m_shareSub = VideoSub{renderer, delegate, shareSourceId};
+    m_shareUserId = userId;
+    BotLink::instance().event({
+        {"type", picojson::value(string("share_state"))},
+        {"active", picojson::value(true)},
+        {"user_id", picojson::value(static_cast<double>(userId))},
+    });
+}
+
+void Zoom::clearShareSubscription() {
+    if (!m_shareSub) return;
+    uint32_t prevUser = m_shareUserId;
+    if (m_shareSub->renderer) {
+        m_shareSub->renderer->unSubscribe();
+        destroyRenderer(m_shareSub->renderer);
+    }
+    delete m_shareSub->delegate;
+    m_shareSub.reset();
+    m_shareUserId = 0;
+    BotLink::instance().event({
+        {"type", picojson::value(string("share_state"))},
+        {"active", picojson::value(false)},
+        {"user_id", picojson::value(static_cast<double>(prevUser))},
+    });
+}
+
+void Zoom::clearAllVideoSubscriptions() {
+    for (auto& [uid, sub] : m_cameraSubs) {
+        if (sub.renderer) {
+            sub.renderer->unSubscribe();
+            destroyRenderer(sub.renderer);
+        }
+        delete sub.delegate;
+    }
+    m_cameraSubs.clear();
+    clearShareSubscription();
+}
+
+void Zoom::onUserVideoStatusChanged(uint32_t userId, VideoStatus status) {
+    if (!m_videoSubscribed) return;
+    if (status != Video_ON) {
+        BotLink::instance().event({
+            {"type", picojson::value(string("video_off"))},
+            {"user_id", picojson::value(static_cast<double>(userId))},
+            {"kind", picojson::value(0.0)},
+        });
+    }
+    syncCameraSubscriptions();
+}
+
+void Zoom::onSharingStatusChanged(ZoomSDKSharingSourceInfo info) {
+    if (!m_videoSubscribed) return;
+    switch (info.status) {
+        case Sharing_Other_Share_Begin:
+        case Sharing_View_Other_Sharing:
+        case Sharing_Resume:
+            if (info.shareSourceID != 0) {
+                subscribeShareSource(info.userid, info.shareSourceID);
+            } else {
+                syncShareSubscription();
+            }
+            break;
+        case Sharing_Other_Share_End:
+        case Sharing_Pause:
+            if (!m_shareSub || info.shareSourceID == 0 || m_shareSub->subscribeId == info.shareSourceID) {
+                clearShareSubscription();
+                syncShareSubscription();
+            }
+            break;
+        default:
+            break;
+    }
 }
 
 SDKError Zoom::setMicMuted(bool muted) {

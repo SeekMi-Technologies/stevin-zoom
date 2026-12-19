@@ -3,6 +3,7 @@
 Frame: 1 byte kind, 4 bytes big-endian payload length, payload.
   b"J"  UTF-8 JSON event (bot -> sidecar) or command (sidecar -> bot)
   b"A"  4 bytes big-endian Zoom user id, then PCM16 little-endian mono 32 kHz (bot -> sidecar)
+  b"V"  4 bytes BE Zoom user id, 1 byte kind (0=cam, 1=share), then JPEG (bot -> sidecar)
   b"O"  PCM16 little-endian mono 16 kHz outgoing virtual-mic audio (sidecar -> bot)
 """
 
@@ -35,3 +36,8 @@ def encode_audio_out(pcm: bytes) -> bytes:
 
 def decode_audio(payload: bytes) -> tuple[int, bytes]:
     return struct.unpack(">I", payload[:4])[0], payload[4:]
+
+
+def decode_video(payload: bytes) -> tuple[int, int, bytes]:
+    user_id, stream_kind = struct.unpack(">IB", payload[:5])
+    return user_id, stream_kind, payload[5:]
